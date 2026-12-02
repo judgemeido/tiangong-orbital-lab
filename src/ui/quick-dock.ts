@@ -62,7 +62,8 @@ export class QuickDock {
         <span class="dock-brand-sub">STATION HUB · ESC</span>
       </span>
     `;
-    this.homeBtn.addEventListener('click', () => {
+    this.homeBtn.addEventListener('click', (e) => {
+      if (e.detail > 0) this.homeBtn.blur();
       this.audio.playClick();
       this.cb.onSelectHub();
     });
@@ -86,7 +87,8 @@ export class QuickDock {
         <span>${meta.shortTitle}</span>
         <span class="dock-pill-stars"></span>
       `;
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', (e) => {
+        if (e.detail > 0) btn.blur();
         this.audio.playClick();
         this.cb.onSelectGame(meta.id);
       });
@@ -111,7 +113,8 @@ export class QuickDock {
     codexBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
     codexBtn.title = '打开航天科普档案馆 (Tab)';
     codexBtn.innerHTML = `<span class="ui-svg-icon">${UI_ICONS.codex}</span><span>科普档案</span><span class="mono-num dock-key-hint" style="opacity:.75;font-size:10.5px">TAB</span>`;
-    codexBtn.addEventListener('click', () => {
+    codexBtn.addEventListener('click', (e) => {
+      if (e.detail > 0) codexBtn.blur();
       this.audio.playClick();
       this.cb.onOpenCodex();
     });
@@ -121,7 +124,8 @@ export class QuickDock {
     this.perfBtn.type = 'button';
     this.perfBtn.className = 'dock-icon-btn dock-perf-btn';
     this.perfBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
-    this.perfBtn.addEventListener('click', () => {
+    this.perfBtn.addEventListener('click', (e) => {
+      if (e.detail > 0) this.perfBtn.blur();
       this.audio.playSwitch();
       this.cb.onTogglePerf();
       this.refreshPerf();
@@ -133,7 +137,8 @@ export class QuickDock {
     this.muteBtn.className = 'dock-icon-btn';
     this.muteBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
     this.muteBtn.title = '切换音效静音 (M)';
-    this.muteBtn.addEventListener('click', () => {
+    this.muteBtn.addEventListener('click', (e) => {
+      if (e.detail > 0) this.muteBtn.blur();
       this.cb.onToggleMute();
       this.refreshMute();
     });
@@ -146,7 +151,8 @@ export class QuickDock {
     fsBtn.title = '切换全屏沉浸模式 (F)';
     fsBtn.setAttribute('aria-label', '全屏模式');
     fsBtn.innerHTML = `<span class="ui-svg-icon">${UI_ICONS.fullscreen}</span>`;
-    fsBtn.addEventListener('click', () => {
+    fsBtn.addEventListener('click', (e) => {
+      if (e.detail > 0) fsBtn.blur();
       this.audio.playClick();
       this.cb.onToggleFullscreen();
     });
@@ -188,14 +194,16 @@ export class QuickDock {
     const q = getEffectiveQuality();
     const isLow = q === 'low';
     this.perfBtn.classList.toggle('is-accent', !isLow);
-    this.perfBtn.innerHTML = `<span class="ui-svg-icon">${UI_ICONS.perf}</span><span>${isLow ? '极速' : '高清'}</span>`;
-    this.perfBtn.title = `当前性能档位：${isLow ? '极速模式 (最低显卡开销, 1x渲染)' : '高清模式 (1.25x缩放)'}（点击切换）`;
+    this.perfBtn.innerHTML = `<span class="ui-svg-icon">${UI_ICONS.perf}</span><span>${isLow ? '极速' : '全效'}</span>`;
+    this.perfBtn.title = `当前画质档位：${isLow ? '极速模式（高清清晰字体 · 精简粒子与光效，最流畅）' : '全效模式（高清清晰字体 · 完整粒子、光晕与动态特效）'}（点击切换）`;
   }
 
   refreshMute(): void {
     const muted = this.audio.isMuted();
+    this.muteBtn.classList.toggle('is-muted', muted);
     this.muteBtn.innerHTML = `<span class="ui-svg-icon">${muted ? UI_ICONS.soundOff : UI_ICONS.soundOn}</span>`;
     this.muteBtn.setAttribute('aria-label', muted ? '取消静音' : '静音');
+    this.muteBtn.title = muted ? '当前已静音，点击恢复音效 (M)' : '切换音效静音 (M)';
   }
 
   destroy(): void {

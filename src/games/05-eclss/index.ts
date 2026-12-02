@@ -11,6 +11,7 @@ import {
   drawBakedBackdrop,
   getMLIPattern,
 } from '../../core/materials';
+import { getVisualEpoch, isLowPerf } from '../../core/perf-profile';
 import type {
   GameHostAPI,
   GameInstance,
@@ -393,46 +394,58 @@ export const eclssGame: GameModule = {
         const el = deckValEls[u.id];
         if (el) {
           const pct = Math.round(getPowerFrac(u.id) * 100);
-          el.textContent = `${pct}%`;
-          el.style.color = pct === 0 ? '#94a3b8' : u.accent;
+          const txt = `${pct}%`;
+          if (el.textContent !== txt) el.textContent = txt;
+          const col = pct === 0 ? '#94a3b8' : u.accent;
+          if (el.style.color !== col) el.style.color = col;
         }
       }
       if (busPillEl) {
         const kw = getTotalKw();
-        busPillEl.textContent = `母线 ${kw}/${cfg.powerCapKw}kW`;
-        busPillEl.style.color =
-          kw >= cfg.powerCapKw - 4 ? '#fbbf24' : kw >= cfg.powerCapKw * 0.8 ? '#7dd3fc' : '#86efac';
-        busPillEl.style.borderColor =
-          powerRejectFlash > 0 ? '#ef4444' : kw >= cfg.powerCapKw - 4 ? 'rgba(245,158,11,0.65)' : 'rgba(125,185,255,0.22)';
+        const txt = `母线 ${kw}/${cfg.powerCapKw}kW`;
+        if (busPillEl.textContent !== txt) busPillEl.textContent = txt;
+        const col = kw >= cfg.powerCapKw - 4 ? '#fbbf24' : kw >= cfg.powerCapKw * 0.8 ? '#7dd3fc' : '#86efac';
+        if (busPillEl.style.color !== col) busPillEl.style.color = col;
+        const bCol = powerRejectFlash > 0 ? '#ef4444' : kw >= cfg.powerCapKw - 4 ? 'rgba(245,158,11,0.65)' : 'rgba(125,185,255,0.22)';
+        if (busPillEl.style.borderColor !== bCol) busPillEl.style.borderColor = bCol;
       }
       if (regenBtnEl) {
         const satPct = Math.round(sieveSat * 100);
-        if (sieveRegenTimer > 0) {
-          regenBtnEl.textContent = `[再生] 进行中 ${sieveRegenTimer.toFixed(1)}s`;
-          regenBtnEl.className = 'deck-ctrl-btn is-active';
-        } else {
-          regenBtnEl.textContent = `[再生] 滤芯再生 ${satPct}% [Space]`;
-          regenBtnEl.className =
-            satPct >= 72
+        const nextTxt =
+          sieveRegenTimer > 0
+            ? `[再生] 进行中 ${sieveRegenTimer.toFixed(1)}s`
+            : `[再生] 滤芯再生 ${satPct}% [Space]`;
+        const nextCls =
+          sieveRegenTimer > 0
+            ? 'deck-ctrl-btn is-active'
+            : satPct >= 72
               ? 'deck-ctrl-btn is-danger'
               : satPct >= 45
                 ? 'deck-ctrl-btn is-gold'
                 : 'deck-ctrl-btn';
-        }
+        if (regenBtnEl.textContent !== nextTxt) regenBtnEl.textContent = nextTxt;
+        if (regenBtnEl.className !== nextCls) regenBtnEl.className = nextCls;
       }
       if (coolBtnEl) {
         const t = Math.round(sabTemp);
-        if (sabTripTimer > 0) {
-          coolBtnEl.textContent = `[散热] 过热保护 ${sabTripTimer.toFixed(1)}s`;
-          coolBtnEl.className = 'deck-ctrl-btn is-danger';
-        } else if (coolCooldown > 0) {
-          coolBtnEl.textContent = `[散热] 冷却回充 ${coolCooldown.toFixed(1)}s`;
-          coolBtnEl.className = 'deck-ctrl-btn';
-        } else {
-          coolBtnEl.textContent = `[散热] 催化散热 ${t}°C [Space]`;
-          coolBtnEl.className =
-            t >= 485 ? 'deck-ctrl-btn is-danger' : t >= 435 ? 'deck-ctrl-btn is-gold' : 'deck-ctrl-btn';
-        }
+        const nextTxt =
+          sabTripTimer > 0
+            ? `[散热] 过热保护 ${sabTripTimer.toFixed(1)}s`
+            : coolCooldown > 0
+              ? `[散热] 冷却回充 ${coolCooldown.toFixed(1)}s`
+              : `[散热] 催化散热 ${t}°C [Space]`;
+        const nextCls =
+          sabTripTimer > 0
+            ? 'deck-ctrl-btn is-danger'
+            : coolCooldown > 0
+              ? 'deck-ctrl-btn'
+              : t >= 485
+                ? 'deck-ctrl-btn is-danger'
+                : t >= 435
+                  ? 'deck-ctrl-btn is-gold'
+                  : 'deck-ctrl-btn';
+        if (coolBtnEl.textContent !== nextTxt) coolBtnEl.textContent = nextTxt;
+        if (coolBtnEl.className !== nextCls) coolBtnEl.className = nextCls;
       }
     };
 
@@ -1156,22 +1169,32 @@ export const eclssGame: GameModule = {
       activeRatio: number
     ) => {
       ctx.save();
-      // Outer metallic/quartz glass casing
-      ctx.strokeStyle = 'rgba(148, 197, 245, 0.28)';
-      ctx.lineWidth = 11.5;
       ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(p0[0], p0[1]);
-      ctx.bezierCurveTo(p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]);
-      ctx.stroke();
+      if (!isLowPerf()) {
+        // Outer metallic/quartz glass casing (full effects mode)
+        ctx.strokeStyle = 'rgba(148, 197, 245, 0.28)';
+        ctx.lineWidth = 11.5;
+        ctx.beginPath();
+        ctx.moveTo(p0[0], p0[1]);
+        ctx.bezierCurveTo(p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]);
+        ctx.stroke();
 
-      // Inner dark channel
-      ctx.strokeStyle = 'rgba(5, 12, 26, 0.9)';
-      ctx.lineWidth = 7.2;
-      ctx.beginPath();
-      ctx.moveTo(p0[0], p0[1]);
-      ctx.bezierCurveTo(p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]);
-      ctx.stroke();
+        // Inner dark channel
+        ctx.strokeStyle = 'rgba(5, 12, 26, 0.9)';
+        ctx.lineWidth = 7.2;
+        ctx.beginPath();
+        ctx.moveTo(p0[0], p0[1]);
+        ctx.bezierCurveTo(p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]);
+        ctx.stroke();
+      } else {
+        // Crisp single-stroke pipe channel in 极速 mode
+        ctx.strokeStyle = 'rgba(148, 197, 245, 0.24)';
+        ctx.lineWidth = 7.5;
+        ctx.beginPath();
+        ctx.moveTo(p0[0], p0[1]);
+        ctx.bezierCurveTo(p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]);
+        ctx.stroke();
+      }
 
       // Fluid core proportional to flow rate (flat source-over stroke)
       if (activeRatio > 0.04) {
@@ -2086,7 +2109,7 @@ export const eclssGame: GameModule = {
           } else {
             const next = (notches[box.unit] + 1) % NOTCHES.length;
             if (!setUnitNotch(box.unit, next) && notches[box.unit] > 0) {
-              // If power cap blocked increasing, allow cycling down to 0 cleanly on second thought? Keep explicit minus/click
+              setUnitNotch(box.unit, 0);
             }
           }
           return;
@@ -2100,7 +2123,7 @@ export const eclssGame: GameModule = {
 
     // Keyboard controls (strictly avoiding 1-8, Tab, Esc, V, R, M, F, ?)
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (paused || completed) return;
+      if (paused || host.isPaused() || completed || e.repeat) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
@@ -2149,17 +2172,29 @@ export const eclssGame: GameModule = {
 
     resetLevel(levelIndex);
 
+    let needsPausedDraw = true;
+    let lastEpoch = -1;
     const loop = (ts: number) => {
       if (destroyed) return;
+      rafId = requestAnimationFrame(loop);
+      if (document.hidden) {
+        lastTs = ts;
+        return;
+      }
       const dt = clamp((ts - lastTs) / 1000, 0, 0.05);
       lastTs = ts;
-      animTime += dt;
 
       if (!paused && !completed) {
+        animTime += dt;
         stepSimulation(dt);
+        render();
+        needsPausedDraw = true;
+        lastEpoch = getVisualEpoch();
+      } else if (needsPausedDraw || lastEpoch !== getVisualEpoch()) {
+        render();
+        needsPausedDraw = false;
+        lastEpoch = getVisualEpoch();
       }
-      render();
-      rafId = requestAnimationFrame(loop);
     };
     rafId = requestAnimationFrame(loop);
 
@@ -2176,16 +2211,20 @@ export const eclssGame: GameModule = {
       },
       setLevel(idx: number) {
         resetLevel(idx);
+        needsPausedDraw = true;
       },
       restart() {
         resetLevel(levelIndex);
+        needsPausedDraw = true;
       },
       setPaused(p: boolean) {
         paused = p;
         lastTs = performance.now();
+        needsPausedDraw = true;
       },
       setPhysicsOverlay(enabled: boolean) {
         physicsOverlay = enabled;
+        needsPausedDraw = true;
       },
     };
   },

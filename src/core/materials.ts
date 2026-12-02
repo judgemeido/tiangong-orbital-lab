@@ -1,6 +1,6 @@
 import { clamp } from './canvas-utils';
 import { getModelSprite } from './model-sprites';
-import { isLowPerf } from './perf-profile';
+import { bumpVisualEpoch, isLowPerf } from './perf-profile';
 
 /**
  * Aerospace PBR-Like Procedural Material, Texture & Cinema Backdrop Engine
@@ -28,7 +28,10 @@ export function preloadAerospaceAssets(): void {
     if (imageCache.has(id)) return;
     const img = new Image();
     img.decoding = 'async';
-    img.onload = () => imageLoaded.add(id);
+    img.onload = () => {
+      imageLoaded.add(id);
+      bumpVisualEpoch();
+    };
     img.src = BACKDROP_PATHS[id];
     imageCache.set(id, img);
   });
@@ -86,8 +89,8 @@ export function drawBackdropImage(
 
 /**
  * Ultra-low-GPU pre-baked 1:1 static backdrop cache:
- * Composites the JPEG + dark tint + radial vignette ONCE per (id, width, height) onto an opaque
- * offscreen canvas, so every 60fps animation frame is 1 single 1:1 integer pixel copy (`drawImage`).
+ * Composites the JPEG + dark tint + radial vignette ONCE at exact canvas backing pixels
+ * so every frame is a single 1:1 integer pixel copy with ZERO bilinear resampling.
  */
 export function drawBakedBackdrop(
   ctx: CanvasRenderingContext2D,
@@ -100,53 +103,63 @@ export function drawBakedBackdrop(
   const img = imageCache.get(id);
   if (!img || !imageLoaded.has(id) || img.naturalWidth === 0) return false;
 
-  const cw = Math.max(1, Math.floor(w));
-  const ch = Math.max(1, Math.floor(h));
+  const canvasW = ctx.canvas.width || Math.max(1, Math.floor(w));
+  const canvasH = ctx.canvas.height || Math.max(1, Math.floor(h));
+  // Keep atmospheric photo backdrop cache compact in 极速 mode while Canvas text stays full HiDPI
+  const maxDim = isLowPerf() ? 1280 : 1920;
+  const down = canvasW > maxDim ? maxDim / canvasW : 1;
+  const cw = Math.max(1, Math.round(canvasW * down));
+  const ch = Math.max(1, Math.round(canvasH * down));
   const dk = Math.round(clamp(darken, 0, 0.92) * 20);
-  const vk = Math.round(clamp(vignette, 0, 0.9) * 20);
+  const vk = isLowPerf() ? 0 : Math.round(clamp(vignette, 0, 0.9) * 20);
   const key = `${id}_${cw}x${ch}_${dk}_${vk}`;
 
   let baked = bakedBackdropCache.get(key);
-  if (baked) {
-    // Refresh LRU order
+  if (!baked) {
+    baked = document.createElement('canvas');
+    baked.width = cw;
+    baked.height = ch;
+    const bctx = baked.getContext('2d', { alpha: false })!;
+    bctx.fillStyle = '#030711';
+    bctx.fillRect(0, 0, cw, ch);
+
+    const imgRatio = img.naturalWidth / img.naturalHeight;
+    const boxRatio = cw / ch;
+    let dw = cw;
+    let dh = ch;
+    if (imgRatio > boxRatio) {
+      dw = ch * imgRatio;
+    } else {
+      dh = cw / imgRatio;
+    }
+    bctx.drawImage(img, (cw - dw) * 0.5, (ch - dh) * 0.5, dw, dh);
+
+    if (dk > 0) {
+      bctx.fillStyle = `rgba(3, 7, 18, ${(dk / 20).toFixed(2)})`;
+      bctx.fillRect(0, 0, cw, ch);
+    }
+    if (vk > 0) {
+      drawCinematicVignette(bctx, cw, ch, vk / 20);
+    }
+
+    if (bakedBackdropCache.size >= MAX_BAKED_BACKDROPS) {
+      const oldestKey = bakedBackdropCache.keys().next().value;
+      if (oldestKey !== undefined) bakedBackdropCache.delete(oldestKey);
+    }
+    bakedBackdropCache.set(key, baked);
+  } else {
     bakedBackdropCache.delete(key);
     bakedBackdropCache.set(key, baked);
-    ctx.drawImage(baked, 0, 0, w, h);
-    return true;
   }
 
-  baked = document.createElement('canvas');
-  baked.width = cw;
-  baked.height = ch;
-  const bctx = baked.getContext('2d', { alpha: false })!;
-  bctx.fillStyle = '#030711';
-  bctx.fillRect(0, 0, cw, ch);
-
-  const imgRatio = img.naturalWidth / img.naturalHeight;
-  const boxRatio = cw / ch;
-  let dw = cw;
-  let dh = ch;
-  if (imgRatio > boxRatio) {
-    dw = ch * imgRatio;
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  if (cw === canvasW && ch === canvasH) {
+    ctx.drawImage(baked, 0, 0);
   } else {
-    dh = cw / imgRatio;
+    ctx.drawImage(baked, 0, 0, canvasW, canvasH);
   }
-  bctx.drawImage(img, (cw - dw) * 0.5, (ch - dh) * 0.5, dw, dh);
-
-  if (dk > 0) {
-    bctx.fillStyle = `rgba(3, 7, 18, ${(dk / 20).toFixed(2)})`;
-    bctx.fillRect(0, 0, cw, ch);
-  }
-  if (vk > 0) {
-    drawCinematicVignette(bctx, cw, ch, vk / 20);
-  }
-
-  if (bakedBackdropCache.size >= MAX_BAKED_BACKDROPS) {
-    const oldestKey = bakedBackdropCache.keys().next().value;
-    if (oldestKey !== undefined) bakedBackdropCache.delete(oldestKey);
-  }
-  bakedBackdropCache.set(key, baked);
-  ctx.drawImage(baked, 0, 0, w, h);
+  ctx.restore();
   return true;
 }
 
@@ -344,8 +357,7 @@ export function drawAdditiveGlow(
   colorRgb: string,
   alpha = 0.65
 ): void {
-  if (radius <= 0.5 || alpha <= 0.01) return;
-  if (isLowPerf() && radius < 18 && alpha < 0.55) return;
+  if (isLowPerf() || radius <= 0.5 || alpha <= 0.01) return;
 
   const tex = getGlowSprite(colorRgb);
   ctx.save();
@@ -375,8 +387,34 @@ export function drawSunLensFlare(
   ctx.restore();
 }
 
+let titaniumStripH: HTMLCanvasElement | null = null;
+let titaniumStripV: HTMLCanvasElement | null = null;
+
+function getTitaniumStrip(vertical: boolean): HTMLCanvasElement {
+  if (vertical && titaniumStripV) return titaniumStripV;
+  if (!vertical && titaniumStripH) return titaniumStripH;
+
+  const c = document.createElement('canvas');
+  c.width = vertical ? 64 : 1;
+  c.height = vertical ? 1 : 64;
+  const g = c.getContext('2d', { alpha: false })!;
+  const grad = vertical ? g.createLinearGradient(0, 0, 64, 0) : g.createLinearGradient(0, 0, 0, 64);
+  grad.addColorStop(0, '#9fb6d1');
+  grad.addColorStop(0.22, '#ffffff');
+  grad.addColorStop(0.5, '#b7c9de');
+  grad.addColorStop(0.85, '#3b516e');
+  grad.addColorStop(1, '#365578');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, c.width, c.height);
+
+  if (vertical) titaniumStripV = c;
+  else titaniumStripH = c;
+  return c;
+}
+
 /**
- * Lightweight cylindrical spacecraft/station module without shadowBlur, clip(), or full-rect grain passes.
+ * Lightweight cylindrical spacecraft/station module without per-frame gradient allocations,
+ * shadowBlur, clip(), or full-rect grain passes.
  */
 export function drawTitaniumModule(
   ctx: CanvasRenderingContext2D,
@@ -396,20 +434,7 @@ export function drawTitaniumModule(
   const r = options?.radius ?? 8;
 
   ctx.save();
-  const grad = vertical
-    ? ctx.createLinearGradient(x, y, x + w, y)
-    : ctx.createLinearGradient(x, y, x, y + h);
-
-  grad.addColorStop(0, '#9fb6d1');
-  grad.addColorStop(0.22, '#ffffff');
-  grad.addColorStop(0.5, '#b7c9de');
-  grad.addColorStop(0.85, '#3b516e');
-  grad.addColorStop(1, '#365578');
-
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, h, r);
-  ctx.fill();
+  ctx.drawImage(getTitaniumStrip(vertical), x, y, w, h);
 
   // Flat gold Kapton MLI bands without clip/pattern allocations
   if (options?.mliBands && options.mliBands.length > 0) {
@@ -442,9 +467,13 @@ export function drawTitaniumModule(
 
   ctx.strokeStyle = options?.rimGlow ?? 'rgba(226, 240, 255, 0.65)';
   ctx.lineWidth = 1.2;
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, h, r);
-  ctx.stroke();
+  if (r > 2 && w > 12 && h > 12) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+    ctx.stroke();
+  } else {
+    ctx.strokeRect(x, y, w, h);
+  }
   ctx.restore();
 }
 

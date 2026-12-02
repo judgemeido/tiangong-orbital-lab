@@ -25,6 +25,9 @@ interface CachedMetricDom {
   lastValue: string;
   lastStatus: MetricStatus;
   lastRatio: number | undefined;
+  lastFlushAt: number;
+  pendingPatch?: Partial<Omit<MetricSpec, 'id'>>;
+  flushTimer?: number;
 }
 
 export interface HudShellCallbacks {
@@ -107,7 +110,8 @@ export class GameHudShell implements HudController {
       btn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
       btn.title = `L${idx + 1} ${lvl.name}：${lvl.subtitle}`;
       btn.innerHTML = `<span>L${idx + 1} ${shortRank[idx] ?? ''}</span><span class="hud-level-stars"></span>`;
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', (e) => {
+        if (e.detail > 0) btn.blur();
         this.audio.playClick();
         this.setActiveLevel(idx);
         this.cb.onSelectLevel(idx);
@@ -147,7 +151,8 @@ export class GameHudShell implements HudController {
     this.physicsBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
     this.physicsBtn.title = '切换物理矢量与科学原理叠加显示 (V)';
     this.physicsBtn.innerHTML = `<span class="ui-svg-icon">${UI_ICONS.physics}</span><span>原理剖视</span><span class="mono-num" style="opacity:.7">V</span>`;
-    this.physicsBtn.addEventListener('click', () => {
+    this.physicsBtn.addEventListener('click', (e) => {
+      if (e.detail > 0) this.physicsBtn.blur();
       this.audio.playSwitch();
       this.setPhysicsOverlayEnabled(!this.physicsEnabled);
       this.cb.onTogglePhysicsOverlay(this.physicsEnabled);
@@ -160,7 +165,8 @@ export class GameHudShell implements HudController {
     restartBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
     restartBtn.title = '重新开始当前关卡 (R)';
     restartBtn.innerHTML = `<span class="ui-svg-icon">${UI_ICONS.restart}</span><span>重开</span><span class="mono-num" style="opacity:.7">R</span>`;
-    restartBtn.addEventListener('click', () => {
+    restartBtn.addEventListener('click', (e) => {
+      if (e.detail > 0) restartBtn.blur();
       this.audio.playClick();
       this.cb.onRestart();
     });
@@ -172,7 +178,8 @@ export class GameHudShell implements HudController {
     helpBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
     helpBtn.title = '查看任务简报与操作说明 (?)';
     helpBtn.innerHTML = `<span class="ui-svg-icon">${UI_ICONS.briefing}</span><span>简报</span>`;
-    helpBtn.addEventListener('click', () => {
+    helpBtn.addEventListener('click', (e) => {
+      if (e.detail > 0) helpBtn.blur();
       this.audio.playClick();
       this.cb.onOpenBriefing();
     });
@@ -238,7 +245,51 @@ export class GameHudShell implements HudController {
     }
   }
 
+  private clearMetricTimers(): void {
+    for (const cached of this.metricsMap.values()) {
+      if (cached.flushTimer !== undefined) {
+        window.clearTimeout(cached.flushTimer);
+        cached.flushTimer = undefined;
+      }
+      cached.pendingPatch = undefined;
+    }
+  }
+
+  private flushMetric(
+    cached: CachedMetricDom,
+    patch: Partial<Omit<MetricSpec, 'id'>>,
+    now = performance.now(),
+    forceMarkFlushed = false
+  ): void {
+    if (cached.flushTimer !== undefined) {
+      window.clearTimeout(cached.flushTimer);
+      cached.flushTimer = undefined;
+    }
+    cached.pendingPatch = undefined;
+
+    let wrote = false;
+    if (patch.value !== undefined && patch.value !== cached.lastValue) {
+      cached.valEl.textContent = patch.value;
+      cached.lastValue = patch.value;
+      wrote = true;
+    }
+
+    if (patch.ratio !== undefined && cached.barEl) {
+      const clamped = Math.round(Math.max(0, Math.min(1, patch.ratio)) * 100);
+      if (clamped !== cached.lastRatio) {
+        cached.barEl.style.transform = `scaleX(${(clamped / 100).toFixed(2)})`;
+        cached.lastRatio = clamped;
+        wrote = true;
+      }
+    }
+
+    if (wrote || forceMarkFlushed) {
+      cached.lastFlushAt = now;
+    }
+  }
+
   setMetrics(specs: MetricSpec[]): void {
+    this.clearMetricTimers();
     this.telemetryGrid.innerHTML = '';
     this.metricsMap.clear();
     for (const spec of specs) {
@@ -265,12 +316,15 @@ export class GameHudShell implements HudController {
       card.append(head, valEl);
 
       let barEl: HTMLElement | null = null;
+      let initPct: number | undefined;
       if (spec.ratio !== undefined) {
         const barTrack = document.createElement('div');
         barTrack.className = 'hud-metric-bar';
         barEl = document.createElement('div');
         barEl.className = 'hud-metric-bar-fill';
-        barEl.style.width = `${Math.round(Math.max(0, Math.min(1, spec.ratio)) * 100)}%`;
+        const clamped01 = Math.max(0, Math.min(1, spec.ratio));
+        initPct = Math.round(clamped01 * 100);
+        barEl.style.transform = `scaleX(${(initPct / 100).toFixed(2)})`;
         barTrack.appendChild(barEl);
         card.appendChild(barTrack);
       }
@@ -283,7 +337,8 @@ export class GameHudShell implements HudController {
         barEl,
         lastValue: spec.value,
         lastStatus: status,
-        lastRatio: spec.ratio,
+        lastRatio: initPct,
+        lastFlushAt: 0,
       });
     }
   }
@@ -292,25 +347,32 @@ export class GameHudShell implements HudController {
     const cached = this.metricsMap.get(id);
     if (!cached) return;
 
-    if (patch.value !== undefined && patch.value !== cached.lastValue) {
-      cached.valEl.textContent = patch.value;
-      cached.lastValue = patch.value;
-    }
-
-    if (patch.status !== undefined && patch.status !== cached.lastStatus) {
-      cached.card.dataset.status = patch.status;
-      const badge = STATUS_BADGE[patch.status];
+    const statusChanged = patch.status !== undefined && patch.status !== cached.lastStatus;
+    if (statusChanged) {
+      cached.card.dataset.status = patch.status!;
+      const badge = STATUS_BADGE[patch.status!];
       cached.statusEl.innerHTML = `${badge.icon}<span>${badge.label}</span>`;
-      cached.lastStatus = patch.status;
+      cached.lastStatus = patch.status!;
     }
 
-    if (patch.ratio !== undefined && cached.barEl) {
-      const clamped = Math.round(Math.max(0, Math.min(1, patch.ratio)) * 100);
-      if (clamped !== cached.lastRatio) {
-        cached.barEl.style.width = `${clamped}%`;
-        cached.lastRatio = clamped;
+    // Throttle numeric text & progress bar DOM updates to ~10 Hz (100ms), flushing trailing updates cleanly
+    const now = performance.now();
+    if (!statusChanged && now - cached.lastFlushAt < 100) {
+      cached.pendingPatch = { ...cached.pendingPatch, ...patch };
+      if (cached.flushTimer === undefined) {
+        const delay = Math.max(10, 100 - (now - cached.lastFlushAt));
+        cached.flushTimer = window.setTimeout(() => {
+          cached.flushTimer = undefined;
+          if (cached.pendingPatch) {
+            this.flushMetric(cached, cached.pendingPatch);
+          }
+        }, delay);
       }
+      return;
     }
+
+    const merged = cached.pendingPatch ? { ...cached.pendingPatch, ...patch } : patch;
+    this.flushMetric(cached, merged, now, statusChanged);
   }
 
   pushToast(text: string, tone: MetricStatus = 'info', tag = '轨道遥测科普'): void {
@@ -352,6 +414,7 @@ export class GameHudShell implements HudController {
   }
 
   destroy(): void {
+    this.clearMetricTimers();
     this.frameCleanups.forEach((fn) => fn());
     this.frameCleanups = [];
     this.unsubscribeSave();

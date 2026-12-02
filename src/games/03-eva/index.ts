@@ -16,6 +16,7 @@ import {
   getMLIPattern,
 } from '../../core/materials';
 import { drawModelSprite } from '../../core/model-sprites';
+import { getVisualEpoch, isLowPerf } from '../../core/perf-profile';
 import type {
   GameHostAPI,
   GameInstance,
@@ -392,18 +393,20 @@ export const evaGame: GameModule = {
 
       const candidate = findBestReclipAnchor();
       btnReclip.classList.toggle('is-gold', candidate !== null);
-      btnReclip.textContent = candidate
-        ? `◈ 挂扣 ${candidate.id} (C)`
-        : '◈ 挂扣锚点 (C)';
+      const nextReclip = candidate ? `◈ 挂扣 ${candidate.id} (C)` : '◈ 挂扣锚点 (C)';
+      if (btnReclip.textContent !== nextReclip) btnReclip.textContent = nextReclip;
 
       const nearNode = findRepairableNode();
       if (nearNode) {
         btnAction.classList.add('is-gold');
-        btnAction.textContent = '◆ 长按修复节点 (Space)';
+        if (btnAction.textContent !== '◆ 长按修复节点 (Space)') {
+          btnAction.textContent = '◆ 长按修复节点 (Space)';
+        }
       } else {
         btnAction.classList.remove('is-gold');
         btnAction.classList.toggle('is-active', grabbingRail || deckRepairHeld);
-        btnAction.textContent = nearRailPt ? '◇ 抓稳扶手 (Space)' : '◇ 抓握 / 修复 (Space)';
+        const nextAction = nearRailPt ? '◇ 抓稳扶手 (Space)' : '◇ 抓握 / 修复 (Space)';
+        if (btnAction.textContent !== nextAction) btnAction.textContent = nextAction;
       }
     };
 
@@ -444,28 +447,38 @@ export const evaGame: GameModule = {
       btnCool.className = 'deck-ctrl-btn';
       btnCool.textContent = '▼ 制冷 (Q)';
       btnCool.title = '切换至液冷制冷模式，应对 +120°C 阳照区 (快捷键 Q)';
-      btnCool.addEventListener('click', () => setThermalMode('cool', true));
+      btnCool.addEventListener('click', (e) => {
+        if (e.detail > 0) btnCool.blur();
+        setThermalMode('cool', true);
+      });
 
       btnBalance = document.createElement('button');
       btnBalance.type = 'button';
       btnBalance.className = 'deck-ctrl-btn';
       btnBalance.textContent = '◎ 平衡 (X)';
       btnBalance.title = '切换至常规平衡模式 (快捷键 X)';
-      btnBalance.addEventListener('click', () => setThermalMode('balance', true));
+      btnBalance.addEventListener('click', (e) => {
+        if (e.detail > 0) btnBalance.blur();
+        setThermalMode('balance', true);
+      });
 
       btnHeat = document.createElement('button');
       btnHeat.type = 'button';
       btnHeat.className = 'deck-ctrl-btn';
       btnHeat.textContent = '▲ 加热 (E)';
       btnHeat.title = '切换至电加热保温模式，应对 -100°C 阴影区 (快捷键 E)';
-      btnHeat.addEventListener('click', () => setThermalMode('heat', true));
+      btnHeat.addEventListener('click', (e) => {
+        if (e.detail > 0) btnHeat.blur();
+        setThermalMode('heat', true);
+      });
 
       btnReclip = document.createElement('button');
       btnReclip.type = 'button';
       btnReclip.className = 'deck-ctrl-btn';
       btnReclip.textContent = '◈ 挂扣锚点 (C)';
       btnReclip.title = '将安全绳转挂至附近的舱外锚环，延长作业半径 (快捷键 C)';
-      btnReclip.addEventListener('click', () => {
+      btnReclip.addEventListener('click', (e) => {
+        if (e.detail > 0) btnReclip.blur();
         attemptReclipAnchor();
       });
 
@@ -475,18 +488,24 @@ export const evaGame: GameModule = {
       btnAction.textContent = '◇ 抓握 / 修复 (Space)';
       btnAction.title = '长按抓握附近扶手制动，或在故障节点旁长按执行维修 (快捷键 Space)';
 
-      const startDeckHold = (e: Event) => {
+      const startDeckHold = (e: PointerEvent) => {
         e.preventDefault();
+        btnAction.blur();
+        if (finished || paused) return;
+        btnAction.setPointerCapture?.(e.pointerId);
         deckRepairHeld = true;
         host.audio.playClick();
       };
-      const endDeckHold = () => {
+      const endDeckHold = (e?: PointerEvent) => {
+        if (e && btnAction.hasPointerCapture?.(e.pointerId)) {
+          btnAction.releasePointerCapture(e.pointerId);
+        }
         deckRepairHeld = false;
       };
       btnAction.addEventListener('pointerdown', startDeckHold);
       btnAction.addEventListener('pointerup', endDeckHold);
-      btnAction.addEventListener('pointerleave', endDeckHold);
       btnAction.addEventListener('pointercancel', endDeckHold);
+      btnAction.addEventListener('lostpointercapture', () => endDeckHold());
 
       deck.append(btnCool, btnBalance, btnHeat, btnReclip, btnAction);
       syncDeckButtons();
@@ -799,16 +818,16 @@ export const evaGame: GameModule = {
         keys.add(k === ' ' ? 'space' : k);
       } else if (k === 'q') {
         e.preventDefault();
-        setThermalMode('cool', true);
+        if (!e.repeat) setThermalMode('cool', true);
       } else if (k === 'x') {
         e.preventDefault();
-        setThermalMode('balance', true);
+        if (!e.repeat) setThermalMode('balance', true);
       } else if (k === 'e') {
         e.preventDefault();
-        setThermalMode('heat', true);
+        if (!e.repeat) setThermalMode('heat', true);
       } else if (k === 'c') {
         e.preventDefault();
-        attemptReclipAnchor();
+        if (!e.repeat) attemptReclipAnchor();
       }
     };
 
@@ -861,7 +880,10 @@ export const evaGame: GameModule = {
       pointerWorldY = wp.y;
     };
 
-    const onPointerUp = () => {
+    const onPointerUp = (e: PointerEvent) => {
+      if (canvas.hasPointerCapture?.(e.pointerId)) {
+        canvas.releasePointerCapture(e.pointerId);
+      }
       pointerDown = false;
       deckRepairHeld = false;
     };
@@ -872,6 +894,7 @@ export const evaGame: GameModule = {
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
 
     // ---- Simulation Step ----
     const step = (dt: number) => {
@@ -1183,13 +1206,15 @@ export const evaGame: GameModule = {
         return;
       }
 
-      // 9. Ambient fault sparks
-      for (const n of nodes) {
-        if (n.repaired) continue;
-        n.sparkTimer -= dt;
-        if (n.sparkTimer <= 0) {
-          n.sparkTimer = 0.25 + Math.random() * 0.45;
-          particles.burst(n.x, n.y, 3, Math.random() < 0.5 ? '#fbbf24' : '#38bdf8', 48, 2.0, 0.32);
+      // 9. Ambient fault sparks (trimmed in 极速 mode)
+      if (!isLowPerf()) {
+        for (const n of nodes) {
+          if (n.repaired) continue;
+          n.sparkTimer -= dt;
+          if (n.sparkTimer <= 0) {
+            n.sparkTimer = 0.25 + Math.random() * 0.45;
+            particles.burst(n.x, n.y, 3, Math.random() < 0.5 ? '#fbbf24' : '#38bdf8', 48, 2.0, 0.32);
+          }
         }
       }
 
@@ -1804,15 +1829,29 @@ export const evaGame: GameModule = {
     // ---- Main Animation Loop ----
     let rafId = 0;
     let lastTs = performance.now();
+    let needsPausedDraw = true;
+    let lastEpoch = -1;
 
     const frame = (ts: number) => {
       if (destroyed) return;
+      rafId = requestAnimationFrame(frame);
+      if (document.hidden) {
+        lastTs = ts;
+        return;
+      }
       const dt = clamp((ts - lastTs) / 1000, 0, 0.05);
       lastTs = ts;
 
-      step(dt);
-      render();
-      rafId = requestAnimationFrame(frame);
+      if (!paused) {
+        step(dt);
+        render();
+        needsPausedDraw = true;
+        lastEpoch = getVisualEpoch();
+      } else if (needsPausedDraw || lastEpoch !== getVisualEpoch()) {
+        render();
+        needsPausedDraw = false;
+        lastEpoch = getVisualEpoch();
+      }
     };
 
     loadLevel(levelIndex);
@@ -1828,14 +1867,17 @@ export const evaGame: GameModule = {
         canvas.removeEventListener('pointerdown', onPointerDown);
         canvas.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerUp);
         host.hud.clearTactileDeck();
         handle.destroy();
       },
       setLevel(idx: number) {
         loadLevel(idx);
+        needsPausedDraw = true;
       },
       restart() {
         loadLevel(levelIndex);
+        needsPausedDraw = true;
       },
       setPaused(p: boolean) {
         paused = p;
@@ -1843,10 +1885,13 @@ export const evaGame: GameModule = {
           keys.clear();
           pointerDown = false;
           deckRepairHeld = false;
+          needsPausedDraw = true;
         }
+        lastTs = performance.now();
       },
       setPhysicsOverlay(enabled: boolean) {
         physicsOverlay = enabled;
+        needsPausedDraw = true;
       },
     };
   },

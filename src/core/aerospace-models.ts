@@ -1,6 +1,6 @@
 import { clamp } from './canvas-utils';
 import { drawAdditiveGlow, getMLIPattern, getTitaniumPattern } from './materials';
-import { getModelSprite } from './model-sprites';
+import { getScaledModelSprite } from './model-sprites';
 
 export interface FeitianAstronautOptions {
   x: number;
@@ -37,7 +37,7 @@ export function drawFeitianAstronaut3D(
   const exercising = opts.exercising ?? false;
   const posePhase = opts.posePhase ?? 0;
 
-  const astroImg = getModelSprite('feitian-eva');
+  const astroImg = getScaledModelSprite('feitian-eva', 62 * scale, 62 * scale);
   if (astroImg) {
     const exBob = exercising ? Math.sin(simTime * 10 + posePhase) * 2.2 : 0;
     const exTilt = exercising ? Math.sin(simTime * 9 + posePhase) * 0.08 : 0;
@@ -365,13 +365,12 @@ export function drawRoboticArm3D(
   ctx: CanvasRenderingContext2D,
   opts: RoboticArm3DOptions
 ): void {
-  const boomImg = getModelSprite('robot-arm-boom');
-  const jointImg = getModelSprite('robot-arm-joint');
-  const effImg = getModelSprite('robot-arm-effector');
-
   const boomH = (opts.boomThickness ?? 18) * 1.78;
   const jR = opts.jointRadius ?? 15;
   const effSz = opts.effectorSize ?? 34;
+  const boomImg = getScaledModelSprite('robot-arm-boom', 220, boomH);
+  const jointImg = getScaledModelSprite('robot-arm-joint', jR * 2, jR * 2);
+  const effImg = getScaledModelSprite('robot-arm-effector', effSz, effSz);
   const stress = opts.stress ?? 0;
   const sColor = stress < 45 ? '#22c55e' : stress < 78 ? '#f59e0b' : '#ef4444';
   const sRgb = stress < 45 ? '34, 197, 94' : stress < 78 ? '245, 158, 11' : '239, 68, 68';
@@ -554,7 +553,7 @@ export function drawSciencePayload3D(
   ctx: CanvasRenderingContext2D,
   opts: SciencePayloadOptions
 ): void {
-  const payloadImg = getModelSprite('science-payload');
+  const payloadImg = getScaledModelSprite('science-payload', 56, 45);
   if (payloadImg) {
     ctx.save();
     ctx.translate(opts.x, opts.y);
@@ -733,7 +732,7 @@ export function drawDebrisModel3D(
   const r = Math.max(8, opts.radius);
   const variant = Math.abs(Math.floor(opts.seed * 13)) % 3;
   const mli = getMLIPattern(ctx);
-  const wingImg = getModelSprite('solar-wing');
+  const wingImg = getScaledModelSprite('solar-wing', r * 1.2, r * 0.48);
   const rimCol = opts.danger ? '#fb7185' : '#cbd5e1';
 
   ctx.save();

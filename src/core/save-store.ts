@@ -13,6 +13,7 @@ export interface SaveState {
   unlockedCodex: string[];
   muted: boolean;
   perfMode?: PerfPreference;
+  perfDefaultV2?: boolean;
 }
 
 const STORAGE_KEY = 'tiangong_orbital_lab_save_v1';
@@ -42,7 +43,8 @@ function createDefaultState(): SaveState {
     games,
     unlockedCodex: ['docking-inertia', 'solar-eclipse', 'eclss-electrolysis', 'zerog-water-lens'],
     muted: false,
-    perfMode: 'auto',
+    perfMode: 'low',
+    perfDefaultV2: true,
   };
 }
 
@@ -85,9 +87,13 @@ export class SaveStore {
         merged.unlockedCodex = Array.from(new Set([...fallback.unlockedCodex, ...parsed.unlockedCodex]));
       }
       merged.muted = Boolean(parsed.muted);
-      if (parsed.perfMode === 'auto' || parsed.perfMode === 'high' || parsed.perfMode === 'low') {
+      if (parsed.perfDefaultV2 && (parsed.perfMode === 'high' || parsed.perfMode === 'low')) {
         merged.perfMode = parsed.perfMode;
+      } else {
+        // Default to 极速 ('low') out of the box (migrating any older saved setting once)
+        merged.perfMode = 'low';
       }
+      merged.perfDefaultV2 = true;
       return merged;
     } catch {
       return fallback;
@@ -174,11 +180,12 @@ export class SaveStore {
   }
 
   getPerfMode(): PerfPreference {
-    return this.state.perfMode ?? 'auto';
+    return this.state.perfMode ?? 'low';
   }
 
   setPerfMode(mode: PerfPreference): void {
     this.state.perfMode = mode;
+    this.state.perfDefaultV2 = true;
     this.persist();
   }
 }

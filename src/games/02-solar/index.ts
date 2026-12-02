@@ -15,6 +15,7 @@ import {
   getMLIPattern,
 } from '../../core/materials';
 import { drawModelSprite } from '../../core/model-sprites';
+import { getVisualEpoch, isLowPerf } from '../../core/perf-profile';
 import type {
   GameHostAPI,
   GameInstance,
@@ -318,41 +319,43 @@ export const solarGame: GameModule = {
 
     const syncDeckUI = (): void => {
       const cfg = LEVELS[levelIndex];
+      const setTxt = (el: HTMLElement | null, txt: string) => {
+        if (el && el.textContent !== txt) el.textContent = txt;
+      };
       if (sliderEl && !isDragging) {
-        const rounded = Math.round(targetWingDeg);
-        if (sliderEl.value !== String(rounded)) sliderEl.value = String(rounded);
+        const roundedStr = String(Math.round(targetWingDeg));
+        if (sliderEl.value !== roundedStr) sliderEl.value = roundedStr;
       }
       if (sliderValEl) {
         const sign = targetWingDeg >= 0 ? '+' : '';
-        sliderValEl.textContent = `${sign}${Math.round(targetWingDeg)}°`;
+        setTxt(sliderValEl, `${sign}${Math.round(targetWingDeg)}°`);
       }
       if (autoTrimBtn) {
         if (autoTrimRemain > 0) {
-          autoTrimBtn.textContent = `◎ 追日 ${autoTrimRemain.toFixed(1)}s`;
+          setTxt(autoTrimBtn, `◎ 追日 ${autoTrimRemain.toFixed(1)}s`);
           autoTrimBtn.classList.add('is-active');
         } else if (autoTrimCooldown > 0) {
-          autoTrimBtn.textContent = `◎ 微调 (${Math.ceil(autoTrimCooldown)}s)`;
+          setTxt(autoTrimBtn, `◎ 微调 (${Math.ceil(autoTrimCooldown)}s)`);
           autoTrimBtn.classList.remove('is-active');
         } else {
-          autoTrimBtn.textContent = '◎ 微调 C';
+          setTxt(autoTrimBtn, '◎ 微调 C');
           autoTrimBtn.classList.remove('is-active');
         }
       }
       if (featherBtn) {
         featherBtn.classList.toggle('is-active', featherActive);
         featherBtn.classList.toggle('is-danger', activeFlareState !== 'none' && !flareSafeFeathered);
-        featherBtn.textContent =
-          activeFlareState !== 'none' ? '◈ 顺桨 Space!' : '◈ 顺桨 Space';
+        setTxt(featherBtn, activeFlareState !== 'none' ? '◈ 顺桨 Space!' : '◈ 顺桨 Space');
       }
       if (p1Btn) {
-        p1Btn.textContent = `P1 ${cfg.p1Kw}kW`;
+        setTxt(p1Btn, `P1 ${cfg.p1Kw}kW`);
       }
       if (p2Btn) {
-        p2Btn.textContent = `P2 ${cfg.p2Kw}kW ${p2On ? '●' : '○'}`;
+        setTxt(p2Btn, `P2 ${cfg.p2Kw}kW ${p2On ? '●' : '○'}`);
         p2Btn.classList.toggle('is-active', p2On);
       }
       if (p3Btn) {
-        p3Btn.textContent = `P3 ${cfg.p3Kw}kW ${p3On ? '●' : '○'}`;
+        setTxt(p3Btn, `P3 ${cfg.p3Kw}kW ${p3On ? '●' : '○'}`);
         p3Btn.classList.toggle('is-active', p3On);
         p3Btn.classList.toggle('is-gold', p3On);
       }
@@ -382,6 +385,8 @@ export const solarGame: GameModule = {
         targetWingDeg = Number(sliderEl!.value);
         syncDeckUI();
       });
+      sliderEl.addEventListener('change', () => sliderEl?.blur());
+      sliderEl.addEventListener('pointerup', () => sliderEl?.blur());
       sliderValEl = document.createElement('span');
       sliderValEl.className = 'mono-num';
       sliderValEl.style.minWidth = '38px';
@@ -393,21 +398,28 @@ export const solarGame: GameModule = {
       autoTrimBtn.type = 'button';
       autoTrimBtn.className = 'deck-ctrl-btn';
       autoTrimBtn.title = '触发 2.6 秒自动对日微调 (C)';
-      autoTrimBtn.addEventListener('click', triggerAutoTrim);
+      autoTrimBtn.addEventListener('click', (e) => {
+        if (e.detail > 0) autoTrimBtn?.blur();
+        triggerAutoTrim();
+      });
 
       // Feather shield button
       featherBtn = document.createElement('button');
       featherBtn.type = 'button';
       featherBtn.className = 'deck-ctrl-btn is-gold';
       featherBtn.title = '一键将双太阳翼转至侧对阳光顺桨避险 (Space)';
-      featherBtn.addEventListener('click', triggerFeather);
+      featherBtn.addEventListener('click', (e) => {
+        if (e.detail > 0) featherBtn?.blur();
+        triggerFeather();
+      });
 
       // P1 locked breaker
       p1Btn = document.createElement('button');
       p1Btn.type = 'button';
       p1Btn.className = 'deck-ctrl-btn is-active';
       p1Btn.title = '核心生命保障母线（硬件联锁不可断开）';
-      p1Btn.addEventListener('click', () => {
+      p1Btn.addEventListener('click', (e) => {
+        if (e.detail > 0) p1Btn?.blur();
         host.audio.playWarning();
         host.hud.pushToast('P1 环控生保母线涉及乘组生命安全，硬件联锁禁止断开！', 'caution', '配电联锁');
       });
@@ -417,14 +429,20 @@ export const solarGame: GameModule = {
       p2Btn.type = 'button';
       p2Btn.className = 'deck-ctrl-btn is-active';
       p2Btn.title = '切换测控通信母线供电 (Q)';
-      p2Btn.addEventListener('click', toggleP2);
+      p2Btn.addEventListener('click', (e) => {
+        if (e.detail > 0) p2Btn?.blur();
+        toggleP2();
+      });
 
       // P3 breaker
       p3Btn = document.createElement('button');
       p3Btn.type = 'button';
       p3Btn.className = 'deck-ctrl-btn is-active is-gold';
       p3Btn.title = '切换科学实验柜母线供电，产出高额科研分 (E)';
-      p3Btn.addEventListener('click', toggleP3);
+      p3Btn.addEventListener('click', (e) => {
+        if (e.detail > 0) p3Btn?.blur();
+        toggleP3();
+      });
 
       deck.append(sliderGroup, autoTrimBtn, featherBtn, p1Btn, p2Btn, p3Btn);
       syncDeckUI();
@@ -751,16 +769,16 @@ export const solarGame: GameModule = {
         autoTrimRemain = 0;
       } else if (e.code === 'Space' || e.key === ' ') {
         e.preventDefault();
-        triggerFeather();
+        if (!e.repeat) triggerFeather();
       } else if (k === 'c') {
         e.preventDefault();
-        triggerAutoTrim();
+        if (!e.repeat) triggerAutoTrim();
       } else if (k === 'q') {
         e.preventDefault();
-        toggleP2();
+        if (!e.repeat) toggleP2();
       } else if (k === 'e') {
         e.preventDefault();
-        toggleP3();
+        if (!e.repeat) toggleP3();
       }
     };
 
@@ -803,6 +821,11 @@ export const solarGame: GameModule = {
 
       // Orbital cycle progress
       const totalDuration = cfg.targetOrbits * cfg.orbitDuration;
+      if (simTime >= totalDuration) {
+        currentOrbitProgress = cfg.targetOrbits;
+        finishMission(true);
+        return;
+      }
       currentOrbitProgress = clamp(simTime / cfg.orbitDuration, 0, cfg.targetOrbits);
       const orbitFrac = (simTime % cfg.orbitDuration) / cfg.orbitDuration;
       isSunlit = orbitFrac < cfg.sunlitFraction;
@@ -1580,7 +1603,8 @@ export const solarGame: GameModule = {
         glowRgb: string,
         speed: number
       ) => {
-        if (active) {
+        const low = isLowPerf();
+        if (active && !low) {
           ctx.save();
           ctx.strokeStyle = `rgba(${glowRgb}, 0.24)`;
           ctx.lineWidth = 6.5;
@@ -1598,8 +1622,7 @@ export const solarGame: GameModule = {
         ctx.stroke();
 
         if (!active || speed === 0) return;
-        // Flowing luminous energy packets along cubic bezier with additive bloom
-        const count = 4;
+        const count = low ? 2 : 4;
         for (let i = 0; i < count; i++) {
           let t = ((packetPhase * Math.abs(speed) + i / count) % 1);
           if (speed < 0) t = 1 - t;
@@ -1866,17 +1889,29 @@ export const solarGame: GameModule = {
     // Main animation loop
     let rafId = 0;
     let lastTs = performance.now();
+    let needsPausedDraw = true;
+    let lastEpoch = -1;
 
     const tick = (now: number) => {
       if (destroyed) return;
+      rafId = requestAnimationFrame(tick);
+      if (document.hidden) {
+        lastTs = now;
+        return;
+      }
       const rawDt = Math.min(0.05, Math.max(0, (now - lastTs) / 1000));
       lastTs = now;
 
       if (!paused) {
         update(rawDt);
+        render();
+        needsPausedDraw = true;
+        lastEpoch = getVisualEpoch();
+      } else if (needsPausedDraw || lastEpoch !== getVisualEpoch()) {
+        render();
+        needsPausedDraw = false;
+        lastEpoch = getVisualEpoch();
       }
-      render();
-      rafId = requestAnimationFrame(tick);
     };
 
     rafId = requestAnimationFrame(tick);
@@ -1897,9 +1932,11 @@ export const solarGame: GameModule = {
       },
       setLevel(nextIdx: number) {
         resetLevel(nextIdx);
+        needsPausedDraw = true;
       },
       restart() {
         resetLevel(levelIndex);
+        needsPausedDraw = true;
       },
       setPaused(p: boolean) {
         paused = p;
@@ -1907,10 +1944,13 @@ export const solarGame: GameModule = {
           keyLeft = false;
           keyRight = false;
           isDragging = false;
+          needsPausedDraw = true;
         }
+        lastTs = performance.now();
       },
       setPhysicsOverlay(enabled: boolean) {
         physicsOverlay = enabled;
+        needsPausedDraw = true;
       },
     };
   },

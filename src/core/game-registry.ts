@@ -1,28 +1,29 @@
 import type { GameId, GameModule } from './game-interface';
-import { dockingGame } from '../games/01-docking';
-import { solarGame } from '../games/02-solar';
-import { evaGame } from '../games/03-eva';
-import { roboticArmGame } from '../games/04-robotic-arm';
-import { eclssGame } from '../games/05-eclss';
-import { debrisGame } from '../games/06-debris';
-import { botanyGame } from '../games/07-botany';
-import { zeroGLabGame } from '../games/08-zero-g-lab';
+import { GAME_METAS, isValidGameId } from './game-metas';
 
-export const GAME_MODULES: GameModule[] = [
-  dockingGame,
-  solarGame,
-  evaGame,
-  roboticArmGame,
-  eclssGame,
-  debrisGame,
-  botanyGame,
-  zeroGLabGame,
-];
+export { GAME_METAS, isValidGameId };
 
-export function getGameModule(id: GameId): GameModule {
-  const found = GAME_MODULES.find((m) => m.meta.id === id);
-  if (!found) {
+const loadedModules = new Map<GameId, GameModule>();
+
+const LOADERS: Record<GameId, () => Promise<GameModule>> = {
+  docking: async () => (await import('../games/01-docking')).dockingGame,
+  solar: async () => (await import('../games/02-solar')).solarGame,
+  eva: async () => (await import('../games/03-eva')).evaGame,
+  'robotic-arm': async () => (await import('../games/04-robotic-arm')).roboticArmGame,
+  eclss: async () => (await import('../games/05-eclss')).eclssGame,
+  debris: async () => (await import('../games/06-debris')).debrisGame,
+  botany: async () => (await import('../games/07-botany')).botanyGame,
+  'zero-g-lab': async () => (await import('../games/08-zero-g-lab')).zeroGLabGame,
+};
+
+export async function loadGameModule(id: GameId): Promise<GameModule> {
+  const cached = loadedModules.get(id);
+  if (cached) return cached;
+  const loader = LOADERS[id];
+  if (!loader) {
     throw new Error(`Unknown game module: ${id}`);
   }
-  return found;
+  const mod = await loader();
+  loadedModules.set(id, mod);
+  return mod;
 }

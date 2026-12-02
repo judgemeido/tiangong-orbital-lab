@@ -17,6 +17,7 @@ import {
   getMLIPattern,
 } from '../../core/materials';
 import { drawModelSprite } from '../../core/model-sprites';
+import { getVisualEpoch, isLowPerf } from '../../core/perf-profile';
 import type {
   GameHostAPI,
   GameInstance,
@@ -390,21 +391,22 @@ export const roboticArmGame: GameModule = {
       if (carrying) {
         btnGrab.classList.toggle('is-gold', dSlot < 38);
         btnGrab.classList.toggle('is-active', true);
-        btnGrab.textContent = dSlot < 38 ? '✓ 对接锁紧槽位 B (Space)' : '◈ 释放载荷 (Space)';
+        const nextGrab = dSlot < 38 ? '✓ 对接锁紧槽位 B (Space)' : '◈ 释放载荷 (Space)';
+        if (btnGrab.textContent !== nextGrab) btnGrab.textContent = nextGrab;
       } else {
         btnGrab.classList.toggle('is-gold', dPayload < 42);
         btnGrab.classList.remove('is-active');
-        btnGrab.textContent = dPayload < 42 ? '◆ 抓取载荷箱 (Space)' : '◇ 抓取 / 释放 (Space)';
+        const nextGrab = dPayload < 42 ? '◆ 抓取载荷箱 (Space)' : '◇ 抓取 / 释放 (Space)';
+        if (btnGrab.textContent !== nextGrab) btnGrab.textContent = nextGrab;
       }
 
       const lockAd = findLockableAdapter();
       btnCrawl.classList.toggle('is-gold', lockAd !== null);
-      btnCrawl.textContent = lockAd
-        ? `⇄ 锚定 ${lockAd.id} 切换基座 (E)`
-        : '⇄ 尺蠖切换基座 (E)';
+      const nextCrawl = lockAd ? `⇄ 锚定 ${lockAd.id} 切换基座 (E)` : '⇄ 尺蠖切换基座 (E)';
+      if (btnCrawl.textContent !== nextCrawl) btnCrawl.textContent = nextCrawl;
 
-      btnElbow.textContent =
-        elbowSign === -1 ? '⟳ 肘部姿态：右/上拱 (Q)' : '⟳ 肘部姿态：左/上拱 (Q)';
+      const nextElbow = elbowSign === -1 ? '⟳ 肘部姿态：右/上拱 (Q)' : '⟳ 肘部姿态：左/上拱 (Q)';
+      if (btnElbow.textContent !== nextElbow) btnElbow.textContent = nextElbow;
     };
 
     // ---- IK Solver ----
@@ -661,21 +663,30 @@ export const roboticArmGame: GameModule = {
       btnGrab.className = 'deck-ctrl-btn';
       btnGrab.textContent = '◇ 抓取 / 释放载荷 (Space)';
       btnGrab.title = '抓取实验载荷箱或将其对接锁紧至目标槽位 B (快捷键 Space)';
-      btnGrab.addEventListener('click', () => attemptGrabOrRelease());
+      btnGrab.addEventListener('click', (e) => {
+        if (e.detail > 0) btnGrab.blur();
+        attemptGrabOrRelease();
+      });
 
       btnCrawl = document.createElement('button');
       btnCrawl.type = 'button';
       btnCrawl.className = 'deck-ctrl-btn';
       btnCrawl.textContent = '⇄ 尺蠖切换基座 (E)';
       btnCrawl.title = '空载对准另一舱壁适配器时切换锚定基座，实现尺蠖式跨舱爬行 (快捷键 E / Shift)';
-      btnCrawl.addEventListener('click', () => attemptInchwormCrawl());
+      btnCrawl.addEventListener('click', (e) => {
+        if (e.detail > 0) btnCrawl.blur();
+        attemptInchwormCrawl();
+      });
 
       btnElbow = document.createElement('button');
       btnElbow.type = 'button';
       btnElbow.className = 'deck-ctrl-btn';
       btnElbow.textContent = '⟳ 切换肘部姿态 (Q)';
       btnElbow.title = '切换逆运动学肘部弯折姿态以绕开舱外障碍物 (快捷键 Q)';
-      btnElbow.addEventListener('click', () => toggleElbowPose());
+      btnElbow.addEventListener('click', (e) => {
+        if (e.detail > 0) btnElbow.blur();
+        toggleElbowPose();
+      });
 
       deck.append(btnGrab, btnCrawl, btnElbow);
       syncDeckButtons();
@@ -984,7 +995,10 @@ export const roboticArmGame: GameModule = {
       clampTargetToWorkspace(wp.x, wp.y);
     };
 
-    const onPointerUp = () => {
+    const onPointerUp = (e: PointerEvent) => {
+      if (canvas.hasPointerCapture?.(e.pointerId)) {
+        canvas.releasePointerCapture(e.pointerId);
+      }
       dragging = false;
     };
 
@@ -994,6 +1008,7 @@ export const roboticArmGame: GameModule = {
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
 
     // ---- Simulation Step ----
     const step = (dt: number) => {
@@ -1509,7 +1524,7 @@ export const roboticArmGame: GameModule = {
         bend2Y: flexY * 0.32,
         stress,
         carrying,
-        showLaserCone: true,
+        showLaserCone: !isLowPerf(),
         boomLabels: ['CSS-ARM-01', 'CSS-ARM-02'],
       });
 
@@ -1674,15 +1689,29 @@ export const roboticArmGame: GameModule = {
     // ---- Main Loop ----
     let rafId = 0;
     let lastTs = performance.now();
+    let needsPausedDraw = true;
+    let lastEpoch = -1;
 
     const frame = (ts: number) => {
       if (destroyed) return;
+      rafId = requestAnimationFrame(frame);
+      if (document.hidden) {
+        lastTs = ts;
+        return;
+      }
       const dt = clamp((ts - lastTs) / 1000, 0, 0.05);
       lastTs = ts;
 
-      step(dt);
-      render();
-      rafId = requestAnimationFrame(frame);
+      if (!paused) {
+        step(dt);
+        render();
+        needsPausedDraw = true;
+        lastEpoch = getVisualEpoch();
+      } else if (needsPausedDraw || lastEpoch !== getVisualEpoch()) {
+        render();
+        needsPausedDraw = false;
+        lastEpoch = getVisualEpoch();
+      }
     };
 
     loadLevel(levelIndex);
@@ -1698,24 +1727,30 @@ export const roboticArmGame: GameModule = {
         canvas.removeEventListener('pointerdown', onPointerDown);
         canvas.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerUp);
         host.hud.clearTactileDeck();
         handle.destroy();
       },
       setLevel(idx: number) {
         loadLevel(idx);
+        needsPausedDraw = true;
       },
       restart() {
         loadLevel(levelIndex);
+        needsPausedDraw = true;
       },
       setPaused(p: boolean) {
         paused = p;
         if (p) {
           keys.clear();
           dragging = false;
+          needsPausedDraw = true;
         }
+        lastTs = performance.now();
       },
       setPhysicsOverlay(enabled: boolean) {
         physicsOverlay = enabled;
+        needsPausedDraw = true;
       },
     };
   },

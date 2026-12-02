@@ -3,7 +3,14 @@ import {
   drawCinematicVignette,
 } from './materials';
 import { getModelSprite } from './model-sprites';
-import { getMaxDpr, isLowPerf, subscribePerf } from './perf-profile';
+import { bumpVisualEpoch, getCanvasRenderScale, isLowPerf, subscribePerf } from './perf-profile';
+
+/** Avoids redundant DOM mutations inside animation loops */
+export function setTextIfChanged(el: HTMLElement | null | undefined, text: string): void {
+  if (el && el.textContent !== text) {
+    el.textContent = text;
+  }
+}
 
 export function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -46,7 +53,7 @@ export function setupHiDPICanvas(
   container.innerHTML = '';
   container.appendChild(canvas);
 
-  const ctx = canvas.getContext('2d', { alpha: false })!;
+  const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })!;
   let width = Math.max(320, container.clientWidth || window.innerWidth);
   let height = Math.max(240, container.clientHeight || window.innerHeight);
 
@@ -54,10 +61,13 @@ export function setupHiDPICanvas(
     const rect = container.getBoundingClientRect();
     width = Math.max(320, Math.floor(rect.width));
     height = Math.max(240, Math.floor(rect.height));
-    const dpr = Math.min(window.devicePixelRatio || 1, getMaxDpr());
-    canvas.width = Math.floor(width * dpr);
-    canvas.height = Math.floor(height * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const scale = getCanvasRenderScale(width, height);
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    bumpVisualEpoch();
     onResize?.(width, height);
   };
 
@@ -127,6 +137,16 @@ export class StarfieldRenderer {
   ): void {
     ctx.fillStyle = '#030711';
     ctx.fillRect(0, 0, w, h);
+
+    if (isLowPerf()) {
+      const limit = Math.min(this.stars.length, 16);
+      ctx.fillStyle = '#cbd5e1';
+      for (let i = 0; i < limit; i++) {
+        const st = this.stars[i];
+        ctx.fillRect(st.x * w, st.y * h, 1.5, 1.5);
+      }
+      return;
+    }
 
     for (let i = 0; i < this.stars.length; i++) {
       const st = this.stars[i];
@@ -235,7 +255,13 @@ export class ParticleSystem {
   particles: Particle[] = [];
 
   spawn(p: Omit<Particle, 'maxLife'> & { maxLife?: number }): void {
-    const cap = isLowPerf() ? 36 : 64;
+    if (isLowPerf()) {
+      if (p.kind === 'ring') return;
+      if (this.particles.length >= 8) this.particles.shift();
+      this.particles.push({ ...p, maxLife: p.maxLife ?? p.life });
+      return;
+    }
+    const cap = 64;
     if (this.particles.length >= cap) this.particles.shift();
     this.particles.push({ ...p, maxLife: p.maxLife ?? p.life });
   }
@@ -249,7 +275,7 @@ export class ParticleSystem {
     size = 3,
     life = 0.6
   ): void {
-    const n = isLowPerf() ? Math.min(count, 6) : Math.min(count, 10);
+    const n = isLowPerf() ? Math.min(count, 2) : Math.min(count, 10);
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2;
       const spd = speed * (0.35 + Math.random() * 0.85);

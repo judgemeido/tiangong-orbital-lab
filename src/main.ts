@@ -1,14 +1,12 @@
-import 'augmented-ui/augmented-ui.min.css';
 import './styles/tokens.css';
 import './styles/shell.css';
 import './styles/hud.css';
 
 import { AudioEngine } from './core/audio-engine';
 import type { GameHostAPI, GameId, GameInstance, GameModule, GameResult } from './core/game-interface';
-import { GAME_MODULES, getGameModule } from './core/game-registry';
+import { GAME_METAS, isValidGameId, loadGameModule } from './core/game-registry';
 import { getEffectiveQuality, initPerfProfile, setPerfPreference } from './core/perf-profile';
 import { SaveStore } from './core/save-store';
-import { buildCodexModal } from './ui/codex-modal';
 import { buildBriefingModal, buildResultModal, GameHudShell } from './ui/hud-kit';
 import { QuickDock } from './ui/quick-dock';
 import { ScreenStack } from './ui/screen-stack';
@@ -28,18 +26,17 @@ class OrbitalLabApp {
   private activeGameInstance: GameInstance | null = null;
   private activeGameModule: GameModule | null = null;
   private currentLevel = 0;
+  private launchToken = 0;
 
   constructor(root: HTMLElement) {
     this.root = root;
     initPerfProfile(this.save.getPerfMode());
     this.audio.setMuted(this.save.isMuted());
 
-    const metas = GAME_MODULES.map((m) => m.meta);
-
-    this.dock = new QuickDock(metas, this.save, this.audio, {
+    this.dock = new QuickDock(GAME_METAS, this.save, this.audio, {
       onSelectHub: () => this.showHub(),
-      onSelectGame: (id) => this.launchGame(id),
-      onOpenCodex: () => this.openCodex(),
+      onSelectGame: (id) => void this.launchGame(id),
+      onOpenCodex: () => void this.openCodex(),
       onToggleMute: () => this.toggleMute(),
       onToggleFullscreen: () => this.toggleFullscreen(),
       onTogglePerf: () => this.togglePerfMode(),
@@ -53,14 +50,15 @@ class OrbitalLabApp {
 
     this.stack = new ScreenStack(this.root, (hasOverlay) => {
       this.activeGameInstance?.setPaused(hasOverlay);
+      this.activeHub?.setPaused(hasOverlay);
     });
 
     window.addEventListener('keydown', this.handleGlobalKeys);
 
     // Support optional URL hash deep-link e.g. #docking
-    const hash = window.location.hash.replace(/^#/, '') as GameId;
-    if (GAME_MODULES.some((m) => m.meta.id === hash)) {
-      this.launchGame(hash);
+    const hash = window.location.hash.replace(/^#/, '');
+    if (isValidGameId(hash)) {
+      void this.launchGame(hash);
     } else {
       this.showHub();
     }
@@ -89,23 +87,26 @@ class OrbitalLabApp {
   }
 
   showHub(): void {
+    this.launchToken++;
     this.clearActiveView();
     window.history.replaceState(null, '', '#hub');
     this.dock.setActive('hub');
 
-    const metas = GAME_MODULES.map((m) => m.meta);
-    this.activeHub = new StationHub(metas, this.save, this.audio, (id) => {
-      this.launchGame(id);
+    this.activeHub = new StationHub(GAME_METAS, this.save, this.audio, (id) => {
+      void this.launchGame(id);
     });
     this.stage.appendChild(this.activeHub.element);
   }
 
-  launchGame(id: GameId, levelIndex = 0): void {
-    const mod = getGameModule(id);
-    this.clearActiveView();
+  async launchGame(id: GameId, levelIndex = 0): Promise<void> {
+    const token = ++this.launchToken;
     window.history.replaceState(null, '', `#${id}`);
     this.dock.setActive(id);
 
+    const mod = await loadGameModule(id);
+    if (token !== this.launchToken) return;
+
+    this.clearActiveView();
     this.activeGameModule = mod;
     this.currentLevel = Math.max(0, Math.min(mod.meta.levels.length - 1, levelIndex));
 
@@ -145,7 +146,7 @@ class OrbitalLabApp {
       getLevel: () => this.currentLevel,
       completeLevel: (result) => this.handleLevelComplete(mod, result),
       unlockCodex: (codexId) => this.save.unlockCodex(codexId),
-      openCodex: (codexId) => this.openCodex(mod.meta.id, codexId),
+      openCodex: (codexId) => void this.openCodex(mod.meta.id, codexId),
       isPaused: () => this.stack.hasOverlay(),
     };
 
@@ -173,7 +174,6 @@ class OrbitalLabApp {
       this.audio.playSuccess();
       this.save.recordLevelResult(mod.meta.id, result.levelIndex, result.stars, result.score);
       this.save.unlockCodex(result.scienceCard.codexId);
-      // Also unlock module's corresponding level codex entry
       const levelCodex = mod.meta.codexIds[result.levelIndex];
       if (levelCodex) this.save.unlockCodex(levelCodex);
     } else {
@@ -195,25 +195,27 @@ class OrbitalLabApp {
           }
         : undefined,
       onOpenCodex: (codexId) => {
-        this.stack.pop(false);
-        this.openCodex(mod.meta.id, codexId);
+        void this.openCodex(mod.meta.id, codexId);
       },
       onReturnHub: () => {
         this.showHub();
       },
     });
-    this.stack.push('result', modal);
+    this.stack.push('result', modal, undefined, { closeOnEsc: false });
   }
 
-  private openCodex(filter: GameId | 'all' = 'all', highlightId?: string): void {
+  private async openCodex(filter: GameId | 'all' = 'all', highlightId?: string): Promise<void> {
     if (this.stack.topId() === 'codex') {
       this.stack.pop(true);
       return;
     }
+    const { buildCodexModal } = await import('./ui/codex-modal');
+    if (this.stack.topId() === 'codex') return;
+
     const initialFilter =
       filter !== 'all' ? filter : this.activeGameModule?.meta.id ?? 'all';
     const modal = buildCodexModal(
-      GAME_MODULES.map((m) => m.meta),
+      GAME_METAS,
       this.save,
       this.audio,
       () => this.stack.pop(true),
@@ -248,16 +250,15 @@ class OrbitalLabApp {
   private handleGlobalKeys = (e: KeyboardEvent): void => {
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (e.repeat) return;
 
-    // Tab opens/closes Orbital Codex (when no other modal is trapping focus)
     if (e.key === 'Tab' && !this.stack.hasOverlay()) {
       e.preventDefault();
       this.audio.playClick();
-      this.openCodex();
+      void this.openCodex();
       return;
     }
 
-    // If a modal is open, ScreenStack handles Esc & Tab
     if (this.stack.hasOverlay()) return;
 
     if (e.key === 'Escape') {
@@ -269,14 +270,13 @@ class OrbitalLabApp {
       return;
     }
 
-    // Quick-switch keys 1..8
     if (/^[1-8]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
       const idx = Number(e.key) - 1;
-      const mod = GAME_MODULES[idx];
-      if (mod && this.activeGameModule?.meta.id !== mod.meta.id) {
+      const meta = GAME_METAS[idx];
+      if (meta && this.activeGameModule?.meta.id !== meta.id) {
         e.preventDefault();
         this.audio.playSwitch();
-        this.launchGame(mod.meta.id);
+        void this.launchGame(meta.id);
       }
       return;
     }

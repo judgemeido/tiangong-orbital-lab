@@ -27,8 +27,8 @@
     linear-gradient(90deg, rgba(0, 216, 255, 0.08) 0%, transparent 18%, transparent 82%, rgba(245, 166, 35, 0.08) 100%),
     linear-gradient(180deg, rgba(8, 16, 31, 0.99) 0%, rgba(4, 10, 21, 0.98) 100%);
   border-bottom: 1px solid rgba(0, 216, 255, 0.28);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.65), inset 0 -1px 0 rgba(0, 216, 255, 0.14);
   flex-shrink: 0;
+  contain: layout style paint;
 }
 
 .quick-dock::after {
@@ -144,7 +144,7 @@
 
 .dock-pill.is-active {
   --aug-border-all: 1.5px;
-  --aug-border-bg: linear-gradient(135deg, var(--pill-accent, #00d8ff), #ffffff);
+  --aug-border-bg: var(--pill-accent, #00d8ff);
   --aug-inlay-bg: linear-gradient(145deg, rgba(0, 160, 220, 0.36) 0%, rgba(10, 28, 56, 0.96) 100%);
   color: #ffffff;
 }
@@ -247,6 +247,12 @@
   color: var(--accent-cyan-bright);
 }
 
+.dock-icon-btn.is-muted {
+  --aug-border-bg: rgba(245, 166, 35, 0.72);
+  --aug-inlay-bg: linear-gradient(180deg, rgba(64, 34, 10, 0.9), rgba(34, 16, 6, 0.95));
+  color: var(--accent-gold-bright);
+}
+
 /* ---------------- Main Viewport Container ---------------- */
 .viewport-stage {
   position: relative;
@@ -268,6 +274,8 @@
   position: absolute;
   inset: 0;
   z-index: var(--z-canvas);
+  will-change: transform;
+  transform: translateZ(0);
 }
 
 .hub-overlay-header {
@@ -460,7 +468,6 @@
   --aug-border-all: 1.2px;
   --aug-border-bg: rgba(125, 185, 255, 0.38);
   --aug-inlay-bg: linear-gradient(160deg, rgba(6, 14, 28, 0.96) 0%, rgba(3, 8, 18, 0.98) 100%);
-  background: rgba(4, 10, 22, 0.94);
   position: relative;
   display: flex;
   flex-direction: column;

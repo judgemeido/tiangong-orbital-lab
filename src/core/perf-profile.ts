@@ -1,20 +1,29 @@
 /**
- * Hardware-aware Graphics & Performance Profile Controller
- * - Defaults to 'low' (极速模式, 1.0x DPR, minimal GPU fill-rate & zero heavy shaders)
- * - Allows user toggle between 'low' (极速) and 'high' (高清, 1.25x max DPR)
- * - Synchronizes `html.perf-low` class and notifies canvas resize listeners immediately
+ * Hardware-aware Graphics & Visual Effects Profile Controller
+ * - NEVER downscales font/Canvas DPR (always renders at native HiDPI up to 2x for razor-sharp text)
+ * - 'low' (极速模式, default): trims particles, glows, screen shake, multi-pass strokes,
+ *   hub idle animation, and CSS shadows/gradients/transitions for maximum smoothness
+ * - 'high' (全效模式): full visual effects, particles, glows, and ambient animations
  */
 
 export type PerfPreference = 'auto' | 'high' | 'low';
 export type EffectiveQuality = 'high' | 'low';
 
-let preference: PerfPreference = 'auto';
+let preference: PerfPreference = 'low';
 let effective: EffectiveQuality = 'low';
+let visualEpoch = 1;
+
+export function bumpVisualEpoch(): void {
+  visualEpoch++;
+}
+
+export function getVisualEpoch(): number {
+  return visualEpoch;
+}
 
 const listeners = new Set<(quality: EffectiveQuality, pref: PerfPreference) => void>();
 
 function recompute(): void {
-  // 'auto' now defaults straight to 'low' (极速模式) so all PCs run at peak smoothness out of the box
   const next: EffectiveQuality = preference === 'high' ? 'high' : 'low';
   const changed = next !== effective;
   effective = next;
@@ -23,12 +32,13 @@ function recompute(): void {
     document.documentElement.classList.toggle('perf-low', effective === 'low');
   }
 
+  bumpVisualEpoch();
   if (changed) {
     listeners.forEach((fn) => fn(effective, preference));
   }
 }
 
-export function initPerfProfile(pref: PerfPreference = 'auto'): void {
+export function initPerfProfile(pref: PerfPreference = 'low'): void {
   preference = pref;
   recompute();
 }
@@ -54,12 +64,19 @@ export function isLowPerf(): boolean {
   return effective === 'low';
 }
 
+/** Always preserve native HiDPI (up to 2x) so Canvas & HUD fonts stay razor-sharp */
 export function getMaxDpr(): number {
-  return effective === 'low' ? 1 : 1.25;
+  return 2;
+}
+
+/** Always match native display DPR (capped at 2x) — never blur text to save GPU */
+export function getCanvasRenderScale(_cssWidth: number, _cssHeight: number): number {
+  const deviceDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  return Math.max(1, Math.min(deviceDpr, getMaxDpr()));
 }
 
 export function reportFrameDelta(_dtMs: number): void {
-  // Default profile is already ultra-low GPU compute; kept as no-op API compatibility hook
+  // Kept as compatibility hook
 }
 
 export function subscribePerf(
@@ -69,4 +86,4 @@ export function subscribePerf(
   return () => listeners.delete(listener);
 }
 
-initPerfProfile('auto');
+initPerfProfile('low');

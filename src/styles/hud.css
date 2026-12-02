@@ -15,6 +15,8 @@
   position: absolute;
   inset: 0;
   z-index: var(--z-canvas);
+  will-change: transform;
+  transform: translateZ(0);
 }
 
 .game-canvas-host canvas {
@@ -189,7 +191,7 @@
   --aug-border-bg: rgba(125, 185, 255, 0.28);
   --aug-inlay-bg: linear-gradient(155deg, rgba(10, 22, 42, 0.94), rgba(5, 12, 24, 0.97));
   padding: 7px 10px;
-  transition: filter var(--dur-fast);
+  contain: layout style paint;
 }
 
 .hud-metric-card[data-status='nominal'] {
@@ -238,7 +240,6 @@
   font-size: 14.5px;
   font-weight: 700;
   color: var(--text-primary);
-  text-shadow: 0 0 10px rgba(0, 216, 255, 0.18);
 }
 
 .hud-metric-bar {
@@ -248,30 +249,28 @@
   border-radius: 2px;
   background: rgba(130, 195, 255, 0.14);
   overflow: hidden;
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.6);
 }
 
 .hud-metric-bar-fill {
+  width: 100%;
   height: 100%;
   border-radius: 2px;
   background: linear-gradient(90deg, #0284c7, #00e5ff);
-  box-shadow: 0 0 8px rgba(0, 216, 255, 0.55);
-  transition: width 120ms linear, background-color 180ms ease;
+  transform-origin: left center;
+  transform: scaleX(0);
+  will-change: transform;
 }
 
 .hud-metric-card[data-status='nominal'] .hud-metric-bar-fill {
   background: linear-gradient(90deg, #16a34a, #22d37a);
-  box-shadow: 0 0 8px rgba(34, 211, 122, 0.55);
 }
 
 .hud-metric-card[data-status='caution'] .hud-metric-bar-fill {
   background: linear-gradient(90deg, #d97706, #fbbf24);
-  box-shadow: 0 0 8px rgba(245, 166, 35, 0.55);
 }
 
 .hud-metric-card[data-status='critical'] .hud-metric-bar-fill {
   background: linear-gradient(90deg, #dc2626, #ff4757);
-  box-shadow: 0 0 10px rgba(255, 71, 87, 0.7);
 }
 
 /* Bottom-Left Action Toolbar */
@@ -350,7 +349,7 @@
   --aug-bl: 6px;
   --aug-br: 6px;
   --aug-border-all: 1.2px;
-  --aug-border-bg: linear-gradient(90deg, rgba(0, 216, 255, 0.55), rgba(148, 197, 255, 0.25) 50%, rgba(245, 166, 35, 0.5));
+  --aug-border-bg: rgba(0, 216, 255, 0.48);
   --aug-inlay-bg: linear-gradient(180deg, rgba(11, 22, 42, 0.92), rgba(5, 11, 23, 0.97));
   pointer-events: auto;
   display: flex;
@@ -359,6 +358,7 @@
   justify-content: center;
   gap: 8px;
   padding: 8px 14px;
+  contain: layout style paint;
 }
 
 .hud-tactile-deck:empty {

@@ -49,10 +49,10 @@
   /* Distinct Keyboard Focus Ring */
   --focus-ring: #fde047;
 
-  /* Typography */
-  --font-display: 'Chakra Petch', 'Noto Sans SC', system-ui, sans-serif;
-  --font-sans: 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
-  --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+  /* Crisp Native Typography (ClearType sharp on Windows, zero external font stall) */
+  --font-display: 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Segoe UI', system-ui, sans-serif;
+  --font-sans: 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'Cascadia Code', 'JetBrains Mono', Consolas, 'Microsoft YaHei UI', monospace;
 
   /* Layout & Safe Areas */
   --dock-height: 58px;
@@ -100,7 +100,7 @@ body {
   font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.45;
-  -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
   user-select: none;
 }
 
@@ -132,6 +132,16 @@ button {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+}
+
+/* ==========================================================================
+   Ultra-Light Native Aerospace Chamfered Surface (replaces 178KB augmented-ui)
+   Zero ::before/::after calc() polygon compositor overhead over 60fps Canvas
+   ========================================================================== */
+[data-augmented-ui] {
+  background: var(--aug-inlay-bg, rgba(8, 17, 32, 0.92));
+  border: var(--aug-border-all, 1px) solid var(--aug-border-bg, rgba(125, 185, 255, 0.3));
+  border-radius: 3px;
 }
 
 /* ==========================================================================
@@ -198,7 +208,15 @@ button {
   }
 }
 
-/* Performance profile rules kept for compact layout; heavy CSS blur/drop-shadow removed globally */
+/* Ultra-fast effects-only reduction: crisp native fonts & button colors preserved, decorative shadows/animations trimmed */
+html.perf-low *,
+html.perf-low *::before,
+html.perf-low *::after {
+  animation-duration: 0.01ms !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+}
+
 @media (max-width: 1440px), (max-height: 800px) {
   :root {
     --dock-height: 48px;

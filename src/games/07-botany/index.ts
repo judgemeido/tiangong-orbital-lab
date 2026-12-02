@@ -11,6 +11,7 @@ import {
   drawBakedBackdrop,
   getMLIPattern,
 } from '../../core/materials';
+import { getVisualEpoch } from '../../core/perf-profile';
 import type {
   GameHostAPI,
   GameInstance,
@@ -394,21 +395,26 @@ export const botanyGame: GameModule = {
     }
 
     function syncDeckInputs(): void {
-      if (lampSlider) lampSlider.value = String(Math.round(lampXNorm * 100));
-      if (lampValSpan) lampValSpan.textContent = `${Math.round(lampXNorm * 100)}%`;
-      if (specSlider) specSlider.value = String(Math.round(redRatio * 100));
+      const lampPct = String(Math.round(lampXNorm * 100));
+      if (lampSlider && lampSlider.value !== lampPct) lampSlider.value = lampPct;
+      if (lampValSpan && lampValSpan.textContent !== `${lampPct}%`) lampValSpan.textContent = `${lampPct}%`;
+      const redPct = String(Math.round(redRatio * 100));
+      if (specSlider && specSlider.value !== redPct) specSlider.value = redPct;
       if (specValSpan) {
         const b = Math.round((1 - redRatio) * 100);
         const r = Math.round(redRatio * 100);
-        specValSpan.textContent = `蓝${b}/红${r}`;
+        const specTxt = `蓝${b}/红${r}`;
+        if (specValSpan.textContent !== specTxt) specValSpan.textContent = specTxt;
       }
       if (fanBtn) {
         fanBtn.classList.toggle('is-active', fanOn);
-        fanBtn.textContent = fanOn ? '循环风机: 开 [E]' : '循环风机: 关 [E]';
+        const fanTxt = fanOn ? '循环风机: 开 [E]' : '循环风机: 关 [E]';
+        if (fanBtn.textContent !== fanTxt) fanBtn.textContent = fanTxt;
       }
       if (vacuumBtn) {
         const cnt = globules.length;
-        vacuumBtn.textContent = cnt > 0 ? `回收水球 (${cnt})` : '回收水球: 净空';
+        const vacTxt = cnt > 0 ? `回收水球 (${cnt})` : '回收水球: 净空';
+        if (vacuumBtn.textContent !== vacTxt) vacuumBtn.textContent = vacTxt;
         vacuumBtn.classList.toggle('is-gold', cnt > 0);
       }
     }
@@ -427,9 +433,12 @@ export const botanyGame: GameModule = {
       lampSlider.max = '86';
       lampSlider.value = String(Math.round(lampXNorm * 100));
       lampSlider.addEventListener('input', () => {
+        if (paused || finished) return;
         lampXNorm = clamp(Number(lampSlider!.value) / 100, 0.14, 0.86);
         syncDeckInputs();
       });
+      lampSlider.addEventListener('change', () => lampSlider?.blur());
+      lampSlider.addEventListener('pointerup', () => lampSlider?.blur());
       lampValSpan = document.createElement('span');
       lampValSpan.className = 'mono-num';
       lampValSpan.style.minWidth = '34px';
@@ -445,9 +454,12 @@ export const botanyGame: GameModule = {
       specSlider.max = '100';
       specSlider.value = String(Math.round(redRatio * 100));
       specSlider.addEventListener('input', () => {
+        if (paused || finished) return;
         redRatio = clamp(Number(specSlider!.value) / 100, 0, 1);
         syncDeckInputs();
       });
+      specSlider.addEventListener('change', () => specSlider?.blur());
+      specSlider.addEventListener('pointerup', () => specSlider?.blur());
       specValSpan = document.createElement('span');
       specValSpan.className = 'mono-num';
       specValSpan.style.minWidth = '64px';
@@ -1861,9 +1873,16 @@ export const botanyGame: GameModule = {
     const onPointerUp = (ev: PointerEvent) => {
       if (draggingLamp) {
         draggingLamp = false;
-        canvas.releasePointerCapture?.(ev.pointerId);
+        if (canvas.hasPointerCapture?.(ev.pointerId)) {
+          canvas.releasePointerCapture(ev.pointerId);
+        }
         canvas.style.cursor = 'default';
       }
+    };
+
+    const onWindowBlur = () => {
+      keysHeld.clear();
+      draggingLamp = false;
     };
 
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -1897,16 +1916,32 @@ export const botanyGame: GameModule = {
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
 
+    let needsPausedDraw = true;
+    let lastEpoch = -1;
     function frame(now: number): void {
       if (destroyed) return;
+      rafId = requestAnimationFrame(frame);
+      if (document.hidden) {
+        lastTs = now;
+        return;
+      }
       const dt = clamp((now - lastTs) / 1000, 0, 0.05);
       lastTs = now;
-      updateSimulation(dt);
-      drawScene();
-      rafId = requestAnimationFrame(frame);
+      if (!paused) {
+        updateSimulation(dt);
+        drawScene();
+        needsPausedDraw = true;
+        lastEpoch = getVisualEpoch();
+      } else if (needsPausedDraw || lastEpoch !== getVisualEpoch()) {
+        drawScene();
+        needsPausedDraw = false;
+        lastEpoch = getVisualEpoch();
+      }
     }
 
     initLevel(levelIndex);
@@ -1920,26 +1955,33 @@ export const botanyGame: GameModule = {
         canvas.removeEventListener('pointerdown', onPointerDown);
         canvas.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerUp);
         window.removeEventListener('keydown', onKeyDown);
         window.removeEventListener('keyup', onKeyUp);
+        window.removeEventListener('blur', onWindowBlur);
         host.hud.clearTactileDeck();
         hi.destroy();
       },
       setLevel(idx: number): void {
         initLevel(idx);
+        needsPausedDraw = true;
       },
       restart(): void {
         initLevel(levelIndex);
+        needsPausedDraw = true;
       },
       setPaused(p: boolean): void {
         paused = p;
         if (p) {
           keysHeld.clear();
           draggingLamp = false;
+          needsPausedDraw = true;
         }
+        lastTs = performance.now();
       },
       setPhysicsOverlay(enabled: boolean): void {
         physicsOverlay = enabled;
+        needsPausedDraw = true;
       },
     };
   },

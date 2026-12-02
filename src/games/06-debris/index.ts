@@ -14,7 +14,7 @@ import {
   drawTitaniumModule,
 } from '../../core/materials';
 import { drawModelSprite } from '../../core/model-sprites';
-import { getMaxDpr, isLowPerf, reportFrameDelta } from '../../core/perf-profile';
+import { getMaxDpr, getVisualEpoch, isLowPerf, reportFrameDelta } from '../../core/perf-profile';
 import type {
   GameHostAPI,
   GameInstance,
@@ -354,8 +354,10 @@ export const debrisGame: GameModule = {
       if (downBtnEl) downBtnEl.classList.toggle('is-active', burnMode === 'down' && burnTimer > 0);
       if (circBtnEl) circBtnEl.classList.toggle('is-active', burnMode === 'circ' && burnTimer > 0);
       if (fuelChipEl) {
-        fuelChipEl.textContent = `推进剂 ${Math.round(fuel)}% · Δv ${deltaVUsed.toFixed(1)} m/s`;
-        fuelChipEl.style.color = fuel < 20 ? '#fca5a5' : fuel < 42 ? '#fde68a' : '#7dd3fc';
+        const nextTxt = `推进剂 ${Math.round(fuel)}% · Δv ${deltaVUsed.toFixed(1)} m/s`;
+        if (fuelChipEl.textContent !== nextTxt) fuelChipEl.textContent = nextTxt;
+        const nextCol = fuel < 20 ? '#fca5a5' : fuel < 42 ? '#fde68a' : '#7dd3fc';
+        if (fuelChipEl.style.color !== nextCol) fuelChipEl.style.color = nextCol;
       }
     };
 
@@ -1119,7 +1121,7 @@ export const debrisGame: GameModule = {
       const dpr = Math.min(window.devicePixelRatio || 1, getMaxDpr());
 
       ctx.save();
-      if (screenShake > 0.01) {
+      if (!lowPerf && screenShake > 0.01) {
         const mag = screenShake * 6;
         ctx.translate((Math.random() - 0.5) * mag, (Math.random() - 0.5) * mag);
       }
@@ -1629,19 +1631,31 @@ export const debrisGame: GameModule = {
 
     resetLevel(levelIndex);
 
+    let needsPausedDraw = true;
+    let lastEpoch = -1;
     const loop = (ts: number) => {
       if (destroyed) return;
+      rafId = requestAnimationFrame(loop);
+      if (document.hidden) {
+        lastTs = ts;
+        return;
+      }
       const rawDtMs = ts - lastTs;
       reportFrameDelta(rawDtMs);
       const dt = clamp(rawDtMs / 1000, 0, 0.05);
       lastTs = ts;
-      animTime += dt;
 
       if (!paused && !completed) {
+        animTime += dt;
         stepSimulation(dt);
+        render();
+        needsPausedDraw = true;
+        lastEpoch = getVisualEpoch();
+      } else if (needsPausedDraw || lastEpoch !== getVisualEpoch()) {
+        render();
+        needsPausedDraw = false;
+        lastEpoch = getVisualEpoch();
       }
-      render();
-      rafId = requestAnimationFrame(loop);
     };
     rafId = requestAnimationFrame(loop);
 
@@ -1656,16 +1670,20 @@ export const debrisGame: GameModule = {
       },
       setLevel(idx: number) {
         resetLevel(idx);
+        needsPausedDraw = true;
       },
       restart() {
         resetLevel(levelIndex);
+        needsPausedDraw = true;
       },
       setPaused(p: boolean) {
         paused = p;
         lastTs = performance.now();
+        needsPausedDraw = true;
       },
       setPhysicsOverlay(enabled: boolean) {
         physicsOverlay = enabled;
+        needsPausedDraw = true;
       },
     };
   },

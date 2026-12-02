@@ -15,6 +15,7 @@ import {
   getMLIPattern,
 } from '../../core/materials';
 import { drawModelSprite, isModelSpriteLoaded } from '../../core/model-sprites';
+import { getVisualEpoch, isLowPerf } from '../../core/perf-profile';
 import type {
   GameHostAPI,
   GameInstance,
@@ -244,7 +245,18 @@ export const dockingGame: GameModule = {
     width = initialSize.width;
     height = initialSize.height;
 
-    const isControlActive = (k: ControlKey): boolean => keyInput[k] || btnInput[k];
+    const btnPulseUntil: Record<ControlKey, number> = {
+      fwd: 0,
+      retro: 0,
+      port: 0,
+      stbd: 0,
+      ccw: 0,
+      cw: 0,
+      sas: 0,
+    };
+
+    const isControlActive = (k: ControlKey): boolean =>
+      keyInput[k] || btnInput[k] || performance.now() < btnPulseUntil[k];
 
     const syncDeckVisuals = (): void => {
       for (const [k, btn] of deckButtons) {
@@ -277,11 +289,17 @@ export const dockingGame: GameModule = {
 
         const press = (e: PointerEvent) => {
           e.preventDefault();
+          btn.blur();
           if (paused || phase !== 'playing') return;
+          btn.setPointerCapture?.(e.pointerId);
           btnInput[sp.key] = true;
+          btnPulseUntil[sp.key] = performance.now() + 120;
           syncDeckVisuals();
         };
-        const release = () => {
+        const release = (e?: PointerEvent) => {
+          if (e && btn.hasPointerCapture?.(e.pointerId)) {
+            btn.releasePointerCapture(e.pointerId);
+          }
           if (!btnInput[sp.key]) return;
           btnInput[sp.key] = false;
           syncDeckVisuals();
@@ -289,8 +307,8 @@ export const dockingGame: GameModule = {
 
         btn.addEventListener('pointerdown', press);
         btn.addEventListener('pointerup', release);
-        btn.addEventListener('pointerleave', release);
         btn.addEventListener('pointercancel', release);
+        btn.addEventListener('lostpointercapture', () => release());
 
         deck.appendChild(btn);
         deckButtons.set(sp.key, btn);
@@ -301,6 +319,7 @@ export const dockingGame: GameModule = {
       (Object.keys(keyInput) as ControlKey[]).forEach((k) => {
         keyInput[k] = false;
         btnInput[k] = false;
+        btnPulseUntil[k] = 0;
       });
       syncDeckVisuals();
     };
@@ -401,6 +420,7 @@ export const dockingGame: GameModule = {
       const dy = localDirX * sin + localDirY * cos;
 
       const count = intensity > 0.7 ? 2 : 1;
+      if (isLowPerf()) return;
       for (let i = 0; i < count; i++) {
         const spread = (Math.random() - 0.5) * 0.34;
         const cs = Math.cos(spread);
@@ -598,6 +618,17 @@ export const dockingGame: GameModule = {
 
       const target = getTargetPose(simTime);
 
+      // Expire tap-pulse visual highlights cleanly
+      const nowMs = performance.now();
+      let pulseExpired = false;
+      for (const k of Object.keys(btnPulseUntil) as ControlKey[]) {
+        if (btnPulseUntil[k] > 0 && nowMs >= btnPulseUntil[k]) {
+          btnPulseUntil[k] = 0;
+          pulseExpired = true;
+        }
+      }
+      if (pulseExpired) syncDeckVisuals();
+
       // Apply RCS controls if fuel > 0
       const fwd = isControlActive('fwd');
       const retro = isControlActive('retro');
@@ -785,7 +816,7 @@ export const dockingGame: GameModule = {
       }
 
       // Check docking collar capture or collision
-      if (probeX >= -8 && probeX <= 18 && Math.abs(dy) <= 42) {
+      if (probeX >= -8 && probeX <= 36 && Math.abs(dy) <= 42) {
         const withinOffset = Math.abs(dy) <= MAX_CAPTURE_OFFSET_Y;
         const withinAngle = angErrDeg <= MAX_CAPTURE_ANGLE_DEG;
         const withinSpeed = relSpeed <= MAX_CAPTURE_SPEED_PX;
@@ -900,7 +931,7 @@ export const dockingGame: GameModule = {
         } else {
           collarBumps++;
           collarIntegrity = Math.max(0, collarIntegrity - 25);
-          shipX = -NOSE_LEN + 4;
+          shipX -= Math.max(6, probeX - 4);
           vx = -Math.max(10, Math.abs(vx) * 0.5);
           host.audio.playWarning();
           particles.burst(layout.portX + 8, layout.centerY + probeY, 12, '#f59e0b', 70, 2.4, 0.45);
@@ -1612,17 +1643,29 @@ export const dockingGame: GameModule = {
     // Main rAF loop
     let rafId = 0;
     let lastTs = performance.now();
+    let needsPausedDraw = true;
+    let lastEpoch = -1;
 
     const tick = (now: number) => {
       if (destroyed) return;
+      rafId = requestAnimationFrame(tick);
+      if (document.hidden) {
+        lastTs = now;
+        return;
+      }
       const rawDt = Math.min(0.05, Math.max(0, (now - lastTs) / 1000));
       lastTs = now;
 
       if (!paused) {
         update(rawDt);
+        render();
+        needsPausedDraw = true;
+        lastEpoch = getVisualEpoch();
+      } else if (needsPausedDraw || lastEpoch !== getVisualEpoch()) {
+        render();
+        needsPausedDraw = false;
+        lastEpoch = getVisualEpoch();
       }
-      render();
-      rafId = requestAnimationFrame(tick);
     };
 
     rafId = requestAnimationFrame(tick);
@@ -1639,16 +1682,23 @@ export const dockingGame: GameModule = {
       },
       setLevel(nextIdx: number) {
         resetLevel(nextIdx);
+        needsPausedDraw = true;
       },
       restart() {
         resetLevel(levelIndex);
+        needsPausedDraw = true;
       },
       setPaused(p: boolean) {
         paused = p;
-        if (p) clearInputs();
+        if (p) {
+          clearInputs();
+          needsPausedDraw = true;
+        }
+        lastTs = performance.now();
       },
       setPhysicsOverlay(enabled: boolean) {
         physicsOverlay = enabled;
+        needsPausedDraw = true;
       },
     };
   },

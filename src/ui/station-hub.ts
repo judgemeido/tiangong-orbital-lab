@@ -6,6 +6,7 @@ import {
 } from '../core/canvas-utils';
 import { drawBakedBackdrop } from '../core/materials';
 import { drawModelSprite } from '../core/model-sprites';
+import { getVisualEpoch, isLowPerf } from '../core/perf-profile';
 import type { AudioAPI, GameId, GameMeta } from '../core/game-interface';
 import type { SaveStore } from '../core/save-store';
 import { attachArwesFrame } from './arwes-frames';
@@ -47,6 +48,9 @@ export class StationHub {
   private onLaunchGame: (id: GameId) => void;
 
   private rafId = 0;
+  private paused = false;
+  private lastDrawAt = 0;
+  private cachedTransform = { cx: 640, cy: 320, scale: 1, topReserve: 84, deckReserve: 188 };
   private starfield = new StarfieldRenderer(190, 108);
   private canvasHandle!: ReturnType<typeof setupHiDPICanvas>;
   private hoveredId: GameId | null = null;
@@ -184,9 +188,17 @@ export class StationHub {
     this.refreshStatus();
   }
 
+  setPaused(p: boolean): void {
+    this.paused = p;
+    if (!p) {
+      this.lastDrawAt = 0;
+    }
+  }
+
   private setHover(id: GameId | null): void {
     if (this.hoveredId === id) return;
     this.hoveredId = id;
+    this.lastDrawAt = 0;
     if (id) this.audio.playHover();
     for (const m of this.metas) {
       const isH = m.id === id;
@@ -210,7 +222,9 @@ export class StationHub {
   private positionPins(): void {
     if (!this.canvasHandle) return;
     const { width, height } = this.canvasHandle.getSize();
-    const { cx, cy, scale, topReserve, deckReserve } = this.getStationTransform(width, height);
+    this.cachedTransform = this.getStationTransform(width, height);
+    const { cx, cy, scale, topReserve, deckReserve } = this.cachedTransform;
+    this.lastDrawAt = 0;
     const padX = Math.min(84, width * 0.14);
     const minY = topReserve + 20;
     const maxY = Math.max(minY + 40, height - deckReserve - 20);
@@ -219,8 +233,8 @@ export class StationHub {
       const pin = this.pinEls.get(meta.id);
       if (!pin) continue;
       const callout = STATION_CALLOUTS[meta.id];
-      const px = Math.max(padX, Math.min(width - padX, cx + callout.cx * scale));
-      const py = Math.max(minY, Math.min(maxY, cy + callout.cy * scale));
+      const px = Math.round(Math.max(padX, Math.min(width - padX, cx + callout.cx * scale)));
+      const py = Math.round(Math.max(minY, Math.min(maxY, cy + callout.cy * scale)));
       pin.style.left = `${px}px`;
       pin.style.top = `${py}px`;
       this.pinPositions.set(meta.id, { px, py });
@@ -228,6 +242,7 @@ export class StationHub {
   }
 
   refreshStatus(): void {
+    this.lastDrawAt = 0;
     this.readinessValEl.textContent = `${this.save.getStationReadiness()}%`;
     this.starsValEl.innerHTML = `<span class="ui-svg-icon" style="vertical-align:-1px;margin-right:4px">${UI_ICONS.star}</span>${this.save.getTotalStars()}/72`;
     this.codexValEl.textContent = `${this.save.getUnlockedCodexCount()}/24`;
@@ -247,12 +262,29 @@ export class StationHub {
   }
 
   private startLoop(): void {
+    const HUB_FRAME_INTERVAL_MS = 1000 / 24;
+    let lastEpoch = -1;
+    let lastHover: GameId | null | undefined = undefined;
     const renderFrame = (now: number) => {
-      const t = now * 0.001;
+      this.rafId = requestAnimationFrame(renderFrame);
+      if (this.paused || document.hidden) return;
+      const low = isLowPerf();
+      const epoch = getVisualEpoch();
+      if (low) {
+        // In 极速 mode, disable decorative idle bobbing animation on Hub (0% idle GPU, crisp native HiDPI)
+        if (lastEpoch === epoch && lastHover === this.hoveredId && this.lastDrawAt > 0) return;
+        lastEpoch = epoch;
+        lastHover = this.hoveredId;
+      } else if (this.lastDrawAt > 0 && now - this.lastDrawAt < HUB_FRAME_INTERVAL_MS) {
+        return;
+      }
+      this.lastDrawAt = now;
+
+      const t = low ? 0 : now * 0.001;
       const { width, height } = this.canvasHandle.getSize();
       const ctx = this.canvasHandle.ctx;
 
-      // 1. Baked Opaque LEO Backdrop (1 integer drawImage when cached; fallback to starfield + horizon)
+      // 1. Baked Opaque LEO Backdrop
       if (!drawBakedBackdrop(ctx, 'leo-earth', width, height, 0.16, 0.34)) {
         this.starfield.draw(ctx, width, height, t, t * 3.5, 0);
         drawEarthHorizon(ctx, width, height, t, {
@@ -263,26 +295,25 @@ export class StationHub {
         });
       }
 
-      // 2. Crisp Orbital Telemetry Crosshair Rings (no gradients / no lens flare)
-      ctx.save();
-      ctx.strokeStyle = 'rgba(0, 216, 255, 0.055)';
-      ctx.lineWidth = 1;
-      const { cx, cy, scale } = this.getStationTransform(width, height);
-      const bobY = Math.sin(t * 0.85) * 3.0;
+      // 2. Crisp Orbital Telemetry Crosshair Rings (skipped in 极速 mode)
+      const { cx, cy, scale } = this.cachedTransform;
+      const bobY = low ? 0 : Math.sin(t * 0.85) * 3.0;
+      if (!low) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(0, 216, 255, 0.055)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 240 * scale, 0, Math.PI * 2);
+        ctx.arc(cx, cy, 345 * scale, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
 
-      ctx.beginPath();
-      ctx.arc(cx, cy, 240 * scale, 0, Math.PI * 2);
-      ctx.arc(cx, cy, 345 * scale, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-
-      // 4. Studio 3D Tiangong Space Station + Animated Shenzhou + Feitian EVA Astronaut
+      // 4. Studio 3D Tiangong Space Station + Shenzhou + Feitian EVA Astronaut
       this.drawSpaceStation(ctx, cx, cy + bobY, scale, t);
 
       // 5. Holographic Cyan Leader Lines connecting Perimeter Pins to 3D Station Modules
       this.drawCalloutLeaders(ctx, cx, cy, scale, bobY, t);
-
-      this.rafId = requestAnimationFrame(renderFrame);
     };
     this.rafId = requestAnimationFrame(renderFrame);
   }

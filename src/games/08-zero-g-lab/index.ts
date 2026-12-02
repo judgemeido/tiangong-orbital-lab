@@ -12,6 +12,7 @@ import {
   drawBakedBackdrop,
   getMLIPattern,
 } from '../../core/materials';
+import { getVisualEpoch, isLowPerf } from '../../core/perf-profile';
 import type {
   GameHostAPI,
   GameInstance,
@@ -236,31 +237,37 @@ export const zeroGLabGame: GameModule = {
     // LEVEL INITIALIZATION & BESPOKE TACTILE DECKS
     // =========================================================================
     function syncL1Deck(): void {
-      if (l1WaterSlider) l1WaterSlider.value = String(Math.round(waterVol));
-      if (l1WaterVal) l1WaterVal.textContent = `${Math.round(waterVol)}%`;
-      if (l1BubbleSlider) l1BubbleSlider.value = String(Math.round(bubblePct));
-      if (l1BubbleVal) l1BubbleVal.textContent = `${Math.round(bubblePct)}%`;
-      if (l1FocusSlider) l1FocusSlider.value = String(Math.round(screenDist));
-      if (l1FocusVal) l1FocusVal.textContent = `${Math.round(120 + screenDist * 1.8)}mm`;
+      const wStr = String(Math.round(waterVol));
+      if (l1WaterSlider && l1WaterSlider.value !== wStr) l1WaterSlider.value = wStr;
+      if (l1WaterVal && l1WaterVal.textContent !== `${wStr}%`) l1WaterVal.textContent = `${wStr}%`;
+      const bStr = String(Math.round(bubblePct));
+      if (l1BubbleSlider && l1BubbleSlider.value !== bStr) l1BubbleSlider.value = bStr;
+      if (l1BubbleVal && l1BubbleVal.textContent !== `${bStr}%`) l1BubbleVal.textContent = `${bStr}%`;
+      const fStr = String(Math.round(screenDist));
+      if (l1FocusSlider && l1FocusSlider.value !== fStr) l1FocusSlider.value = fStr;
+      const fTxt = `${Math.round(120 + screenDist * 1.8)}mm`;
+      if (l1FocusVal && l1FocusVal.textContent !== fTxt) l1FocusVal.textContent = fTxt;
     }
 
     function syncL2Deck(): void {
       if (l2IgniteBtn) {
-        l2IgniteBtn.textContent = ignited
+        const nextIgn = ignited
           ? `燃烧中 (余火源 ${igniterCharges})`
           : `电弧点火 [Space] (${igniterCharges})`;
+        if (l2IgniteBtn.textContent !== nextIgn) l2IgniteBtn.textContent = nextIgn;
         l2IgniteBtn.classList.toggle('is-active', ignited);
         l2IgniteBtn.classList.toggle('is-gold', !ignited);
       }
-      if (l2O2Slider) l2O2Slider.value = o2Conc.toFixed(1);
-      if (l2O2Val) l2O2Val.textContent = `${o2Conc.toFixed(1)}%`;
-      if (l2AirSlider) l2AirSlider.value = String(Math.round(airflow));
-      if (l2AirVal) l2AirVal.textContent = `${Math.round(airflow)}%`;
+      const o2Str = o2Conc.toFixed(1);
+      if (l2O2Slider && l2O2Slider.value !== o2Str) l2O2Slider.value = o2Str;
+      if (l2O2Val && l2O2Val.textContent !== `${o2Str}%`) l2O2Val.textContent = `${o2Str}%`;
+      const airStr = String(Math.round(airflow));
+      if (l2AirSlider && l2AirSlider.value !== airStr) l2AirSlider.value = airStr;
+      if (l2AirVal && l2AirVal.textContent !== `${airStr}%`) l2AirVal.textContent = `${airStr}%`;
       if (l2GravBtn) {
         l2GravBtn.classList.toggle('is-active', earthGravityMode);
-        l2GravBtn.textContent = earthGravityMode
-          ? '对照中: 地面1g [G]'
-          : '地面1g对照 [G]';
+        const nextG = earthGravityMode ? '对照中: 地面1g [G]' : '地面1g对照 [G]';
+        if (l2GravBtn.textContent !== nextG) l2GravBtn.textContent = nextG;
       }
     }
 
@@ -344,20 +351,26 @@ export const zeroGLabGame: GameModule = {
       onChange: (held: boolean) => void,
       onPressImpulse?: () => void
     ): void {
-      const start = (e: Event) => {
+      const start = (e: PointerEvent) => {
         e.preventDefault();
+        btn.blur();
+        if (paused || finished) return;
+        btn.setPointerCapture?.(e.pointerId);
         btn.classList.add('is-active');
         onChange(true);
         onPressImpulse?.();
       };
-      const end = () => {
+      const end = (e?: PointerEvent) => {
+        if (e && btn.hasPointerCapture?.(e.pointerId)) {
+          btn.releasePointerCapture(e.pointerId);
+        }
         btn.classList.remove('is-active');
         onChange(false);
       };
       btn.addEventListener('pointerdown', start);
       btn.addEventListener('pointerup', end);
-      btn.addEventListener('pointerleave', end);
       btn.addEventListener('pointercancel', end);
+      btn.addEventListener('lostpointercapture', () => end());
     }
 
     function buildLevelDeck(): void {
@@ -376,6 +389,7 @@ export const zeroGLabGame: GameModule = {
         l1WaterSlider.max = '100';
         l1WaterSlider.value = String(Math.round(waterVol));
         l1WaterSlider.addEventListener('input', () => {
+          if (paused || finished) return;
           const next = Number(l1WaterSlider!.value);
           if (Math.abs(next - waterVol) > 1) {
             wobbleAmp = clamp(wobbleAmp + 0.14, 0, 0.35);
@@ -384,6 +398,8 @@ export const zeroGLabGame: GameModule = {
           if (waterVol < 50 && bubblePct > 0) bubblePct = Math.min(bubblePct, waterVol * 0.5);
           syncL1Deck();
         });
+        l1WaterSlider.addEventListener('change', () => l1WaterSlider?.blur());
+        l1WaterSlider.addEventListener('pointerup', () => l1WaterSlider?.blur());
         l1WaterVal = document.createElement('span');
         l1WaterVal.className = 'mono-num';
         l1WaterVal.style.minWidth = '34px';
@@ -411,6 +427,7 @@ export const zeroGLabGame: GameModule = {
         l1BubbleSlider.max = '65';
         l1BubbleSlider.value = String(Math.round(bubblePct));
         l1BubbleSlider.addEventListener('input', () => {
+          if (paused || finished) return;
           const want = Number(l1BubbleSlider!.value);
           if (waterVol < 58 && want > 5) {
             l1BubbleSlider!.value = '0';
@@ -433,6 +450,8 @@ export const zeroGLabGame: GameModule = {
           bubblePct = want;
           syncL1Deck();
         });
+        l1BubbleSlider.addEventListener('change', () => l1BubbleSlider?.blur());
+        l1BubbleSlider.addEventListener('pointerup', () => l1BubbleSlider?.blur());
         l1BubbleVal = document.createElement('span');
         l1BubbleVal.className = 'mono-num';
         l1BubbleVal.style.minWidth = '34px';
@@ -447,9 +466,12 @@ export const zeroGLabGame: GameModule = {
         l1FocusSlider.max = '100';
         l1FocusSlider.value = String(Math.round(screenDist));
         l1FocusSlider.addEventListener('input', () => {
+          if (paused || finished) return;
           screenDist = Number(l1FocusSlider!.value);
           syncL1Deck();
         });
+        l1FocusSlider.addEventListener('change', () => l1FocusSlider?.blur());
+        l1FocusSlider.addEventListener('pointerup', () => l1FocusSlider?.blur());
         l1FocusVal = document.createElement('span');
         l1FocusVal.className = 'mono-num';
         l1FocusVal.style.minWidth = '42px';
@@ -477,9 +499,12 @@ export const zeroGLabGame: GameModule = {
         l2O2Slider.step = '0.5';
         l2O2Slider.value = String(o2Conc);
         l2O2Slider.addEventListener('input', () => {
+          if (paused || finished) return;
           o2Conc = Number(l2O2Slider!.value);
           syncL2Deck();
         });
+        l2O2Slider.addEventListener('change', () => l2O2Slider?.blur());
+        l2O2Slider.addEventListener('pointerup', () => l2O2Slider?.blur());
         l2O2Val = document.createElement('span');
         l2O2Val.className = 'mono-num';
         l2O2Val.style.minWidth = '40px';
@@ -494,9 +519,12 @@ export const zeroGLabGame: GameModule = {
         l2AirSlider.max = '100';
         l2AirSlider.value = String(airflow);
         l2AirSlider.addEventListener('input', () => {
+          if (paused || finished) return;
           airflow = Number(l2AirSlider!.value);
           syncL2Deck();
         });
+        l2AirSlider.addEventListener('change', () => l2AirSlider?.blur());
+        l2AirSlider.addEventListener('pointerup', () => l2AirSlider?.blur());
         l2AirVal = document.createElement('span');
         l2AirVal.className = 'mono-num';
         l2AirVal.style.minWidth = '34px';
@@ -1225,7 +1253,7 @@ export const zeroGLabGame: GameModule = {
       blurAmount: number,
       tint: string
     ): void {
-      const passes = blurAmount > 1.2 ? 5 : 1;
+      const passes = blurAmount > 1.2 ? (isLowPerf() ? 2 : 5) : 1;
       for (let p = 0; p < passes; p++) {
         const ang = (p / passes) * Math.PI * 2;
         const ox = passes === 1 ? 0 : Math.cos(ang) * blurAmount;
@@ -2449,15 +2477,29 @@ export const zeroGLabGame: GameModule = {
     const onPointerUp = (ev: PointerEvent) => {
       if (l1DraggingScreen) {
         l1DraggingScreen = false;
-        canvas.releasePointerCapture?.(ev.pointerId);
+        if (canvas.hasPointerCapture?.(ev.pointerId)) {
+          canvas.releasePointerCapture(ev.pointerId);
+        }
         canvas.style.cursor = 'default';
       }
       if (cmgDragging) {
         cmgDragging = false;
         cmgDragInput = 0;
-        canvas.releasePointerCapture?.(ev.pointerId);
+        if (canvas.hasPointerCapture?.(ev.pointerId)) {
+          canvas.releasePointerCapture(ev.pointerId);
+        }
         canvas.style.cursor = 'default';
       }
+    };
+
+    const onWindowBlur = () => {
+      keysHeld.clear();
+      cmgHoldLeft = false;
+      cmgHoldRight = false;
+      cmgHoldSpin = false;
+      l1DraggingScreen = false;
+      cmgDragging = false;
+      cmgDragInput = 0;
     };
 
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -2484,6 +2526,7 @@ export const zeroGLabGame: GameModule = {
 
       if (isInputFocused && k.startsWith('arrow')) return;
       if (['a', 'd', 'w', 's', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown'].includes(k)) {
+        if (k.startsWith('arrow')) ev.preventDefault();
         keysHeld.add(k);
       }
     };
@@ -2495,16 +2538,32 @@ export const zeroGLabGame: GameModule = {
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
 
+    let needsPausedDraw = true;
+    let lastEpoch = -1;
     function frame(now: number): void {
       if (destroyed) return;
+      rafId = requestAnimationFrame(frame);
+      if (document.hidden) {
+        lastTs = now;
+        return;
+      }
       const dt = clamp((now - lastTs) / 1000, 0, 0.05);
       lastTs = now;
-      updateSimulation(dt);
-      drawScene();
-      rafId = requestAnimationFrame(frame);
+      if (!paused) {
+        updateSimulation(dt);
+        drawScene();
+        needsPausedDraw = true;
+        lastEpoch = getVisualEpoch();
+      } else if (needsPausedDraw || lastEpoch !== getVisualEpoch()) {
+        drawScene();
+        needsPausedDraw = false;
+        lastEpoch = getVisualEpoch();
+      }
     }
 
     initLevel(levelIndex);
@@ -2518,16 +2577,20 @@ export const zeroGLabGame: GameModule = {
         canvas.removeEventListener('pointerdown', onPointerDown);
         canvas.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerUp);
         window.removeEventListener('keydown', onKeyDown);
         window.removeEventListener('keyup', onKeyUp);
+        window.removeEventListener('blur', onWindowBlur);
         host.hud.clearTactileDeck();
         hi.destroy();
       },
       setLevel(idx: number): void {
         initLevel(idx);
+        needsPausedDraw = true;
       },
       restart(): void {
         initLevel(levelIndex);
+        needsPausedDraw = true;
       },
       setPaused(p: boolean): void {
         paused = p;
@@ -2538,10 +2601,13 @@ export const zeroGLabGame: GameModule = {
           cmgHoldSpin = false;
           l1DraggingScreen = false;
           cmgDragging = false;
+          needsPausedDraw = true;
         }
+        lastTs = performance.now();
       },
       setPhysicsOverlay(enabled: boolean): void {
         physicsOverlay = enabled;
+        needsPausedDraw = true;
       },
     };
   },

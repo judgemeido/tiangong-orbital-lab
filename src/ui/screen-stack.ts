@@ -10,6 +10,7 @@ export interface OverlayEntry {
   element: HTMLElement;
   onClose?: () => void;
   previousFocus: HTMLElement | null;
+  closeOnEsc: boolean;
 }
 
 export class ScreenStack {
@@ -31,12 +32,18 @@ export class ScreenStack {
     return this.stack.length ? this.stack[this.stack.length - 1].id : null;
   }
 
-  push(id: string, element: HTMLElement, onClose?: () => void): void {
+  push(
+    id: string,
+    element: HTMLElement,
+    onClose?: () => void,
+    options?: { closeOnEsc?: boolean }
+  ): void {
     // Avoid duplicating same overlay id
     if (this.topId() === id) return;
+    const closeOnEsc = options?.closeOnEsc ?? true;
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     this.root.appendChild(element);
-    this.stack.push({ id, element, onClose, previousFocus });
+    this.stack.push({ id, element, onClose, previousFocus, closeOnEsc });
     this.onChange?.(true);
 
     // Focus first focusable control inside modal (game-ui-ux rule #4)
@@ -54,8 +61,10 @@ export class ScreenStack {
     entry.element.remove();
     if (invokeCallback) entry.onClose?.();
     this.onChange?.(this.stack.length > 0);
-    if (entry.previousFocus && document.contains(entry.previousFocus)) {
+    if (this.stack.length > 0 && entry.previousFocus && document.contains(entry.previousFocus)) {
       entry.previousFocus.focus();
+    } else if (this.stack.length === 0 && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
     }
     return true;
   }
@@ -88,7 +97,9 @@ export class ScreenStack {
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      this.pop(true);
+      if (top.closeOnEsc) {
+        this.pop(true);
+      }
       return;
     }
 

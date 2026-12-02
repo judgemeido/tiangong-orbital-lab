@@ -1,4 +1,5 @@
 import { clamp } from './canvas-utils';
+import { bumpVisualEpoch } from './perf-profile';
 
 export type ModelSpriteId =
   | 'tiangong-hub'
@@ -31,6 +32,8 @@ const MODEL_SPRITE_PATHS: Record<ModelSpriteId, string> = {
 
 const spriteCache = new Map<ModelSpriteId, HTMLImageElement>();
 const spriteLoaded = new Set<ModelSpriteId>();
+const scaledSpriteCache = new Map<string, HTMLCanvasElement>();
+const MAX_SCALED_SPRITES = 48;
 
 export function preloadModelSprites(): void {
   (Object.keys(MODEL_SPRITE_PATHS) as ModelSpriteId[]).forEach((id) => {
@@ -38,7 +41,10 @@ export function preloadModelSprites(): void {
     const img = new Image();
     img.decoding = 'async';
     img.onload = () => {
-      if (img.naturalWidth > 0) spriteLoaded.add(id);
+      if (img.naturalWidth > 0) {
+        spriteLoaded.add(id);
+        bumpVisualEpoch();
+      }
     };
     img.src = MODEL_SPRITE_PATHS[id];
     spriteCache.set(id, img);
@@ -51,6 +57,51 @@ export function getModelSprite(id: ModelSpriteId): HTMLImageElement | null {
   const img = spriteCache.get(id);
   if (!img || !spriteLoaded.has(id) || img.naturalWidth === 0) return null;
   return img;
+}
+
+/**
+ * Returns a pre-downsampled offscreen canvas when the source sprite is significantly larger
+ * than the target draw dimensions (>1.35x), turning expensive 8x-16x per-frame downsampling
+ * into fast 1:1 texture blits.
+ */
+export function getScaledModelSprite(
+  id: ModelSpriteId,
+  targetW: number,
+  targetH: number
+): CanvasImageSource | null {
+  const img = getModelSprite(id);
+  if (!img) return null;
+
+  // Quantize to 8px buckets so gentle animations/resizes hit cache reliably
+  const qw = Math.max(8, Math.ceil(Math.abs(targetW) / 8) * 8);
+  const qh = Math.max(8, Math.ceil(Math.abs(targetH) / 8) * 8);
+
+  if (img.naturalWidth <= qw * 1.35 && img.naturalHeight <= qh * 1.35) {
+    return img;
+  }
+
+  const key = `${id}_${qw}x${qh}`;
+  let cached = scaledSpriteCache.get(key);
+  if (cached) {
+    scaledSpriteCache.delete(key);
+    scaledSpriteCache.set(key, cached);
+    return cached;
+  }
+
+  cached = document.createElement('canvas');
+  cached.width = qw;
+  cached.height = qh;
+  const cctx = cached.getContext('2d')!;
+  cctx.imageSmoothingEnabled = true;
+  cctx.imageSmoothingQuality = 'high';
+  cctx.drawImage(img, 0, 0, qw, qh);
+
+  if (scaledSpriteCache.size >= MAX_SCALED_SPRITES) {
+    const oldest = scaledSpriteCache.keys().next().value;
+    if (oldest !== undefined) scaledSpriteCache.delete(oldest);
+  }
+  scaledSpriteCache.set(key, cached);
+  return cached;
 }
 
 export function isModelSpriteLoaded(id: ModelSpriteId): boolean {
@@ -69,7 +120,7 @@ export interface DrawModelSpriteOptions {
 
 /**
  * Draws a preloaded transparent 3D-rendered aerospace model sprite inside the given rect
- * (x, y, w, h) with optional rotation around center, flipping, brightness modulation, and shadow.
+ * (x, y, w, h) using mipmap-cached pre-scaled surfaces when downsampling.
  */
 export function drawModelSprite(
   ctx: CanvasRenderingContext2D,
@@ -80,8 +131,8 @@ export function drawModelSprite(
   h: number,
   options?: DrawModelSpriteOptions
 ): boolean {
-  const img = getModelSprite(id);
-  if (!img) return false;
+  const src = getScaledModelSprite(id, w, h);
+  if (!src) return false;
 
   const hasAlpha = options?.alpha !== undefined;
   const hasRot = Boolean(options?.rotation);
@@ -90,7 +141,7 @@ export function drawModelSprite(
 
   // Fast path: direct drawImage when no transform/opacity needed
   if (!hasAlpha && !hasRot && !hasFlip && !brightMod) {
-    ctx.drawImage(img, x, y, w, h);
+    ctx.drawImage(src, x, y, w, h);
     return true;
   }
 
@@ -106,7 +157,7 @@ export function drawModelSprite(
   ctx.translate(cx, cy);
   if (hasRot) ctx.rotate(options!.rotation!);
   if (hasFlip) ctx.scale(options?.flipX ? -1 : 1, options?.flipY ? -1 : 1);
-  ctx.drawImage(img, -w * 0.5, -h * 0.5, w, h);
+  ctx.drawImage(src, -w * 0.5, -h * 0.5, w, h);
   ctx.restore();
   return true;
 }

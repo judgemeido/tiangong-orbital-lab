@@ -1,21 +1,51 @@
 {
   "name": "tiangong-orbital-lab",
   "version": "1.0.0",
+  "description": "天宫·轨道实验室 — 8 舱段航天科普互动仿真游戏",
   "private": true,
   "type": "module",
+  "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite --port 5173",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --port 4173",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "electron:dev": "npm run build && electron .",
+    "electron:pack": "npm run build && electron-builder --win portable"
+  },
+  "build": {
+    "appId": "com.tiangong.orbital-lab",
+    "productName": "天宫轨道实验室",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json",
+      "!node_modules/**/*"
+    ],
+    "asar": true,
+    "compression": "maximum",
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "天宫轨道实验室-单文件版.exe"
+    }
   },
   "devDependencies": {
+    "electron": "33.4.11",
+    "electron-builder": "^25.1.8",
     "typescript": "^5.7.3",
     "vite": "^6.1.0"
-  },
-  "dependencies": {
-    "@arwes/frames": "^1.0.0-next.25020502",
-    "@arwes/theme": "^1.0.0-next.25020502",
-    "augmented-ui": "^2.0.0"
   }
 }
