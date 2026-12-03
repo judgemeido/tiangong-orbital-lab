@@ -1,17 +1,25 @@
 import { drawDebrisModel3D } from '../../core/aerospace-models';
 import {
   clamp,
-  drawEarthHorizon,
+  drawCornerBrackets,
+  drawFuiBeam3Layer,
+  drawFuiLeader,
+  drawRadarTickRing,
   drawSolarPanelRect,
   drawVectorArrow,
+  FUI_DASH_ALERT,
+  FUI_DASH_FINE,
+  FUI_DASH_ISO_OUTER,
+  FUI_DASH_NONE,
+  FUI_SAFE_MARGIN,
   lerp,
   ParticleSystem,
   setupHiDPICanvas,
   StarfieldRenderer,
 } from '../../core/canvas-utils';
 import {
-  drawBakedBackdrop,
   drawTitaniumModule,
+  getHatchingPattern,
 } from '../../core/materials';
 import { drawModelSprite } from '../../core/model-sprites';
 import { getMaxDpr, isLowPerf, reportFrameDelta } from '../../core/perf-profile';
@@ -169,7 +177,7 @@ const META: GameMeta = {
   moduleName: '测控与推进舱',
   genre: '轨道雷达策略',
   tagline: '预判7.8 km/s碎片交会窗口，实施Δv霍曼升轨/降轨规避',
-  accent: '#f43f5e',
+  accent: '#FFE600',
   hubAnchor: { x: 0.83, y: 0.78 },
   briefingSteps: [
     {
@@ -209,23 +217,7 @@ const META: GameMeta = {
   codexIds: ['debris-kinetic', 'debris-hohmann', 'debris-drag'],
 };
 
-function roundRectPath(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number
-): void {
-  const rr = Math.min(r, w * 0.5, h * 0.5);
-  ctx.beginPath();
-  ctx.moveTo(x + rr, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rr);
-  ctx.arcTo(x + w, y + h, x, y + h, rr);
-  ctx.arcTo(x, y + h, x, y, rr);
-  ctx.arcTo(x, y, x + w, y, rr);
-  ctx.closePath();
-}
+const GRID_ALTS = [380, 390, 400, 410, 420, 425];
 
 export const debrisGame: GameModule = {
   meta: META,
@@ -267,13 +259,30 @@ export const debrisGame: GameModule = {
     let debrisList: DebrisEntity[] = [];
 
     // Radar layout & static offscreen scope cache (eliminates per-frame text, grid & gradient cost)
-    let radarRect = { left: 40, right: 800, top: 130, bottom: 520, stationX: 200 };
+    const radarRect = { left: 40, right: 800, top: 130, bottom: 520, stationX: 200 };
     let radarCacheCanvas: HTMLCanvasElement | null = null;
     let radarCacheW = 0;
     let radarCacheH = 0;
     let radarCacheDpr = 0;
     let radarCacheStorm = false;
     let radarCacheLow = false;
+
+    // Pre-allocated predictive trajectory scratch buffers (zero per-frame GC)
+    const predCount = Math.round(PREDICT_SEC / 0.12) + 1;
+    const predPointsPool = Array.from({ length: predCount }, () => ({
+      tau: 0,
+      x: 0,
+      y: 0,
+      alt: 0,
+      danger: false,
+    }));
+    const simPredScratch: {
+      alt: number;
+      vz: number;
+      burnMode: 'none' | 'up' | 'down' | 'circ';
+      burnTimer: number;
+    } = { alt: 400, vz: 0, burnMode: 'none', burnTimer: 0 };
+    const impactScratch = { valid: false, x: 0, y: 0, label: '' };
 
     // Tactile deck DOM refs
     let upBtnEl: HTMLButtonElement | null = null;
@@ -863,8 +872,8 @@ export const debrisGame: GameModule = {
             screenShake = 0.55;
             host.audio.playWarning();
             statusBanner = {
-              text: `⚠ 红盒贴近擦过！最小错开 Δh = ${dh.toFixed(1)} km`,
-              color: '#ef4444',
+              text: `[!] 红盒贴近擦过！最小错开 Δh = ${dh.toFixed(1)} km`,
+              color: '#FF3B30',
               timer: 2.3,
             };
             pushDebouncedToast(
@@ -889,7 +898,7 @@ export const debrisGame: GameModule = {
               text: d.breachedYellow
                 ? `▲ 警戒区通过 ${d.label} · Δh ${d.closestDh.toFixed(1)} km`
                 : `✓ 安全规避 ${d.label} · 错开 Δh ${d.closestDh.toFixed(1)} km`,
-              color: d.breachedYellow ? '#fbbf24' : '#4ade80',
+              color: d.breachedYellow ? '#FFE600' : '#38BDF8',
               timer: 2.0,
             };
           }
@@ -908,9 +917,15 @@ export const debrisGame: GameModule = {
     const drawStation = (x: number, y: number, pitchRad: number) => {
       ctx.save();
       ctx.translate(x, y);
+
+      // FUI Radar Tick Ring & Corner Locking Brackets (unrotated around station)
+      const stCol = burnTimer > 0 ? '#FFE600' : '#38BDF8';
+      drawRadarTickRing(ctx, 32, 'rgba(255, 255, 255, 0.1)', 'rgba(255, 255, 255, 0.24)', 16);
+      drawCornerBrackets(ctx, 32, 24, 6, stCol, burnTimer > 0 ? 1.4 : 1);
+
       ctx.rotate(pitchRad);
 
-      // Flat translucent thruster plumes & crisp nozzle flames (zero additive/gradients)
+      // Flat crisp thruster plumes (zero gradients)
       if (burnTimer > 0) {
         if (burnMode === 'up') {
           const fl = 26 + Math.sin(animTime * 45) * 6;
@@ -921,7 +936,7 @@ export const debrisGame: GameModule = {
           ctx.lineTo(-19, 5.5);
           ctx.closePath();
           ctx.fill();
-          ctx.fillStyle = 'rgba(240, 249, 255, 0.9)';
+          ctx.fillStyle = '#FFFFFF';
           ctx.beginPath();
           ctx.moveTo(-19, -2.5);
           ctx.lineTo(-19 - fl * 0.52, 0);
@@ -930,7 +945,7 @@ export const debrisGame: GameModule = {
           ctx.fill();
         } else if (burnMode === 'down') {
           const fl = 20 + Math.sin(animTime * 45) * 5;
-          ctx.fillStyle = 'rgba(251, 191, 36, 0.78)';
+          ctx.fillStyle = '#FFE600';
           ctx.beginPath();
           ctx.moveTo(18, -6);
           ctx.lineTo(18 + fl, -3);
@@ -940,8 +955,8 @@ export const debrisGame: GameModule = {
           ctx.lineTo(18, 6);
           ctx.fill();
         } else if (burnMode === 'circ') {
-          ctx.strokeStyle = 'rgba(186, 230, 253, 0.9)';
-          ctx.lineWidth = 2.4;
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.moveTo(0, -10);
           ctx.lineTo(0, -23);
@@ -972,7 +987,7 @@ export const debrisGame: GameModule = {
           radius: 4,
           mliBands: [0.18, 0.72],
           rivets: true,
-          rimGlow: 'rgba(125, 211, 252, 0.8)',
+          rimGlow: 'rgba(255, 255, 255, 0.65)',
         });
         ctx.fillStyle = '#cbd5e1';
         ctx.beginPath();
@@ -980,11 +995,10 @@ export const debrisGame: GameModule = {
         ctx.fill();
       }
 
-      // Navigation strobe
       const strobeOn = Math.sin(animTime * 5.2) > 0.25;
-      ctx.fillStyle = strobeOn ? '#ffffff' : '#22c55e';
+      ctx.fillStyle = strobeOn ? '#FFFFFF' : '#38BDF8';
       ctx.beginPath();
-      ctx.arc(16.5, -5.5, 2.2, 0, Math.PI * 2);
+      ctx.arc(16.5, -5.5, 2, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.restore();
@@ -1039,74 +1053,92 @@ export const debrisGame: GameModule = {
         return stX + (tSec / RADAR_TRAIL_SEC) * (stX - rLeft);
       };
 
-      // Translucent Military/CNSA Aerospace Radar Scope Frame
+      // Sharp Matte FUI Radar Scope Frame (1px border rgba(255,255,255,0.22))
       sctx.save();
-      sctx.fillStyle = lowPerf ? 'rgba(4, 13, 28, 0.72)' : 'rgba(4, 13, 28, 0.56)';
-      roundRectPath(sctx, rLeft, rTop, rW, rH, 14);
-      sctx.fill();
+      sctx.fillStyle = lowPerf ? 'rgba(9, 11, 14, 0.88)' : 'rgba(9, 11, 14, 0.72)';
+      sctx.fillRect(rLeft, rTop, rW, rH);
+      sctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+      sctx.lineWidth = 1;
+      sctx.strokeRect(rLeft, rTop, rW, rH);
 
-      sctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
-      sctx.lineWidth = 1.5;
-      roundRectPath(sctx, rLeft, rTop, rW, rH, 14);
-      sctx.stroke();
-
-      roundRectPath(sctx, rLeft + 1, rTop + 1, rW - 2, rH - 2, 13);
+      sctx.beginPath();
+      sctx.rect(rLeft + 1, rTop + 1, rW - 2, rH - 2);
       sctx.clip();
 
-      // Upper 425 km Ceiling Zone
+      // Upper 425 km Ceiling Zone & Lower 380 km Atmospheric Decay Hazard Floor (45° Hatched!)
       const ceilY = altToYStatic(ALT_CEIL);
-      sctx.fillStyle = 'rgba(244, 63, 94, 0.14)';
+      const ceilHatch = getHatchingPattern(
+        sctx,
+        'rgba(255, 230, 0, 0.24)',
+        10,
+        1,
+        'rgba(255, 230, 0, 0.03)'
+      );
+      sctx.fillStyle = ceilHatch ?? 'rgba(255, 230, 0, 0.08)';
       sctx.fillRect(rLeft, rTop, rW, Math.max(0, ceilY - rTop));
 
-      // Lower 380 km Atmospheric Decay Hazard Floor (flat translucent fill, no gradient)
       const floorY = altToYStatic(ALT_FLOOR);
-      sctx.fillStyle = stormActive ? 'rgba(239, 68, 68, 0.34)' : 'rgba(249, 115, 22, 0.24)';
+      const floorHatch = getHatchingPattern(
+        sctx,
+        stormActive ? 'rgba(255, 59, 48, 0.42)' : 'rgba(255, 59, 48, 0.28)',
+        8,
+        1.1,
+        stormActive ? 'rgba(255, 59, 48, 0.08)' : 'rgba(255, 59, 48, 0.04)'
+      );
+      sctx.fillStyle = floorHatch ?? 'rgba(255, 59, 48, 0.14)';
       sctx.fillRect(rLeft, floorY, rW, rBot - floorY);
 
-      // Horizontal Altitude Grid Lines & Labels (380..425 km)
-      const gridAlts = [380, 390, 400, 410, 420, 425];
-      sctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
+      // Horizontal Altitude Grid Lines & Indented Left Altitude Ruler (4px ticks)
+      sctx.font = '600 12px "JetBrains Mono", "Noto Sans SC", monospace';
       sctx.textAlign = 'left';
-      for (const ga of gridAlts) {
+      for (let i = 0; i < GRID_ALTS.length; i++) {
+        const ga = GRID_ALTS[i];
         const gy = altToYStatic(ga);
         const isFloor = ga === 380;
         const isCeil = ga === 425;
         const isNom = ga === 400;
         sctx.strokeStyle = isFloor
-          ? 'rgba(239, 68, 68, 0.85)'
+          ? 'rgba(255, 59, 48, 0.85)'
           : isCeil
-            ? 'rgba(244, 63, 94, 0.55)'
+            ? 'rgba(255, 230, 0, 0.65)'
             : isNom
-              ? 'rgba(56, 189, 248, 0.36)'
-              : 'rgba(148, 185, 235, 0.13)';
-        sctx.lineWidth = isFloor ? 2 : isNom ? 1.3 : 1;
-        if (isFloor || isCeil) sctx.setLineDash([7, 5]);
-        else sctx.setLineDash([]);
+              ? 'rgba(56, 189, 248, 0.34)'
+              : 'rgba(255, 255, 255, 0.08)';
+        sctx.lineWidth = 1;
+        if (isFloor || isCeil) sctx.setLineDash(FUI_DASH_ISO_OUTER);
+        else sctx.setLineDash(FUI_DASH_NONE);
         sctx.beginPath();
         sctx.moveTo(rLeft, gy);
         sctx.lineTo(rRight, gy);
         sctx.stroke();
 
-        sctx.fillStyle = isFloor ? '#fca5a5' : isNom ? '#7dd3fc' : '#8aa5c7';
+        // 4px left ruler tick
+        sctx.setLineDash(FUI_DASH_NONE);
+        sctx.strokeStyle = isFloor ? '#FF3B30' : isCeil ? '#FFE600' : 'rgba(255, 255, 255, 0.45)';
+        sctx.beginPath();
+        sctx.moveTo(rLeft + 4, gy);
+        sctx.lineTo(rLeft + 8, gy);
+        sctx.stroke();
+
+        sctx.fillStyle = isFloor ? '#FF3B30' : isCeil ? '#FFE600' : isNom ? '#38BDF8' : 'rgba(255, 255, 255, 0.52)';
         const tag = isFloor ? '380 km 大气坠毁红线' : isNom ? '400 km 标准轨高' : `${ga} km`;
-        sctx.fillText(tag, rLeft + 10, isCeil ? gy + 15 : gy - 5);
+        sctx.fillText(tag, rLeft + 13, isCeil ? gy + 15 : gy - 5);
       }
-      sctx.setLineDash([]);
 
       // Vertical Time-to-Conjunction Grid Lines & Labels (T-0 .. T-10s)
-      sctx.font = '700 13px "JetBrains Mono", "Noto Sans SC", monospace';
+      sctx.font = '600 11.5px "JetBrains Mono", "Noto Sans SC", monospace';
       for (let ts = 0; ts <= 10; ts += 2) {
         const tx = timeToXStatic(ts);
-        sctx.strokeStyle = ts === 0 ? 'rgba(56, 189, 248, 0.34)' : 'rgba(148, 185, 235, 0.09)';
-        sctx.lineWidth = ts === 0 ? 1.4 : 1;
+        sctx.strokeStyle = ts === 0 ? 'rgba(56, 189, 248, 0.36)' : 'rgba(255, 255, 255, 0.08)';
+        sctx.lineWidth = 1;
         sctx.beginPath();
         sctx.moveTo(tx, rTop);
         sctx.lineTo(tx, rBot);
         sctx.stroke();
 
-        sctx.fillStyle = ts === 0 ? '#7dd3fc' : '#8aa5c7';
+        sctx.fillStyle = ts === 0 ? '#38BDF8' : 'rgba(255, 255, 255, 0.5)';
         sctx.textAlign = ts === 10 ? 'right' : 'center';
-        sctx.fillText(ts === 0 ? '空间站位置 (T-0)' : `T-${ts}s`, ts === 10 ? tx - 6 : tx, rTop + 17);
+        sctx.fillText(ts === 0 ? '空间站位置 (T-0)' : `T-${ts}s`, ts === 10 ? tx - 8 : tx, rTop + 16);
       }
       sctx.restore();
       return radarCacheCanvas;
@@ -1123,28 +1155,29 @@ export const debrisGame: GameModule = {
         ctx.translate((Math.random() - 0.5) * mag, (Math.random() - 0.5) * mag);
       }
 
-      // Baked Opaque Night-Earth Backdrop (1 integer drawImage when cached)
-      if (!drawBakedBackdrop(ctx, 'earth-night', w, h, 0.34, 0.28)) {
-        starfield.draw(ctx, w, h, animTime, -animTime * 28, 0);
-        drawEarthHorizon(ctx, w, h, animTime, {
-          yRatio: 1.78,
-          radiusScale: 1.18,
-          sunPhase: 0.28,
-          nightMode: true,
-          darken: 0.34,
-        });
+      // 1. Matte Deep-Space Charcoal Ground (#090B0E, zero muddy blue gradient)
+      ctx.fillStyle = '#090B0E';
+      ctx.fillRect(0, 0, w, h);
+      if (!lowPerf) {
+        ctx.globalAlpha = 0.28;
+        starfield.draw(ctx, w, h, animTime, -animTime * 24, 0, false);
+        ctx.globalAlpha = 1;
       }
 
-      // Safe Play Area radar viewport (compact-aware for 1366x768 & 1366x653!)
-      const compact = h <= 720;
-      const rTop = compact ? Math.max(104, h * 0.16) : Math.max(152, h * 0.195);
-      const rBot = Math.min(h - (compact ? 82 : 138), h * 0.865);
-      const rLeft = Math.max(24, w * 0.032);
-      const rRight = w - Math.max(24, w * 0.032);
+      // 2. Safe Play Area radar viewport (clears top-left/right HUD panels & 24px margin)
+      const compact = h <= 760;
+      const rTop = compact ? Math.max(198, h * 0.26) : Math.max(210, h * 0.25);
+      const rBot = Math.min(h - (compact ? 94 : 138), h * 0.86);
+      const rLeft = Math.max(FUI_SAFE_MARGIN, w * 0.032);
+      const rRight = w - Math.max(FUI_SAFE_MARGIN, w * 0.032);
       const rW = rRight - rLeft;
       const rH = rBot - rTop;
       const stX = rLeft + rW * 0.21;
-      radarRect = { left: rLeft, right: rRight, top: rTop, bottom: rBot, stationX: stX };
+      radarRect.left = rLeft;
+      radarRect.right = rRight;
+      radarRect.top = rTop;
+      radarRect.bottom = rBot;
+      radarRect.stationX = stX;
 
       const stormInfo = getStormInfo(elapsed);
       const cachedScope = ensureRadarStaticCache(
@@ -1163,51 +1196,49 @@ export const debrisGame: GameModule = {
       );
       ctx.drawImage(cachedScope, 0, 0, w, h);
 
-      // Storm border pulse alert overlay (only when solar storm active)
+      // Storm border pulse alert overlay
       if (currentStormLabel) {
-        ctx.save();
-        ctx.strokeStyle = `rgba(249, 115, 22, ${0.52 + 0.35 * Math.sin(animTime * 7)})`;
-        ctx.lineWidth = 2.2;
-        roundRectPath(ctx, rLeft, rTop, rW, rH, 14);
-        ctx.stroke();
-        ctx.restore();
+        ctx.strokeStyle = `rgba(255, 59, 48, ${(0.52 + 0.35 * Math.sin(animTime * 7)).toFixed(2)})`;
+        ctx.lineWidth = 1.6;
+        ctx.strokeRect(rLeft, rTop, rW, rH);
       }
 
       // Clip interior of live dynamic radar overlays
       ctx.save();
-      roundRectPath(ctx, rLeft + 1, rTop + 1, rW - 2, rH - 2, 13);
+      ctx.beginPath();
+      ctx.rect(rLeft + 1, rTop + 1, rW - 2, rH - 2);
       ctx.clip();
 
-      // Flat Translucent Sweeping Conic Radar Wedge + Leading Scan Line (no gradient/lighter)
+      // Sweeping Conic Radar Wedge & Leading Scan Line
       const stY = altToY(alt);
       const maxBeamR = rW * 0.96;
       const sweepLead = Math.sin(animTime * 1.15) * 0.46;
       const sweepDir = Math.cos(animTime * 1.15) >= 0 ? 1 : -1;
       const aTail = sweepLead - sweepDir * 0.32;
 
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.05)';
       ctx.beginPath();
       ctx.moveTo(stX, stY);
       ctx.arc(stX, stY, maxBeamR, Math.min(aTail, sweepLead), Math.max(aTail, sweepLead));
       ctx.closePath();
       ctx.fill();
 
-      ctx.strokeStyle = 'rgba(125, 211, 252, 0.55)';
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.48)';
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(stX, stY);
       ctx.lineTo(stX + Math.cos(sweepLead) * maxBeamR, stY + Math.sin(sweepLead) * maxBeamR);
       ctx.stroke();
 
       const sweepR = ((animTime * 190) % (rW * 0.95));
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.16)';
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.arc(stX, stY, sweepR, -Math.PI * 0.42, Math.PI * 0.42);
       ctx.stroke();
 
-      // Batched concentric range rings around station (1 path instead of 6 strokes)
-      ctx.strokeStyle = 'rgba(125, 185, 255, 0.08)';
+      // Batched concentric range rings around station (1px hairline)
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       for (let rr = 140; rr < rW; rr += 140) {
@@ -1219,114 +1250,131 @@ export const debrisGame: GameModule = {
       // Historical wake trail behind station
       if (historyTrail.length > 1) {
         ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 1.6;
         ctx.beginPath();
-        historyTrail.forEach((pt, idx) => {
+        for (let i = 0; i < historyTrail.length; i++) {
+          const pt = historyTrail[i];
           const px = timeToX(pt.t - elapsed);
           const py = altToY(pt.alt);
-          if (idx === 0) ctx.moveTo(px, py);
+          if (i === 0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
-        });
+        }
         ctx.stroke();
       }
 
-      // --- Live Predictive Trajectory Curve (8.4s forward integration) ---
-      const simPred = { alt, vz, burnMode, burnTimer };
-      const predPoints: { tau: number; x: number; y: number; alt: number; danger: boolean }[] = [];
-      let predictedImpactPoint: { x: number; y: number; label: string } | null = null;
+      // --- Live Predictive Trajectory Curve (zero per-frame GC allocations) ---
+      simPredScratch.alt = alt;
+      simPredScratch.vz = vz;
+      simPredScratch.burnMode = burnMode;
+      simPredScratch.burnTimer = burnTimer;
+      impactScratch.valid = false;
       const stepDt = 0.12;
-      for (let i = 0; i <= Math.round(PREDICT_SEC / stepDt); i++) {
+      for (let i = 0; i < predCount; i++) {
         const tau = i * stepDt;
         const px = timeToX(tau);
-        const py = altToY(simPred.alt);
+        const py = altToY(simPredScratch.alt);
 
-        let danger = simPred.alt <= ALT_FLOOR + 0.5 || simPred.alt >= ALT_CEIL - 0.5;
-        for (const d of debrisList) {
+        let danger = simPredScratch.alt <= ALT_FLOOR + 0.5 || simPredScratch.alt >= ALT_CEIL - 0.5;
+        for (let dIdx = 0; dIdx < debrisList.length; dIdx++) {
+          const d = debrisList[dIdx];
           const dRem = d.tArrival - elapsed;
-          if (Math.abs(dRem - tau) <= 0.45 && Math.abs(simPred.alt - d.alt) < d.redHalfAlt) {
+          if (Math.abs(dRem - tau) <= 0.45 && Math.abs(simPredScratch.alt - d.alt) < d.redHalfAlt) {
             danger = true;
-            if (!predictedImpactPoint) {
-              predictedImpactPoint = { x: px, y: py, label: `⚠ 预计与 ${d.label} 交会` };
+            if (!impactScratch.valid) {
+              impactScratch.valid = true;
+              impactScratch.x = px;
+              impactScratch.y = py;
+              impactScratch.label = `[!] 预计与 ${d.label} 交会`;
             }
           }
         }
-        predPoints.push({ tau, x: px, y: py, alt: simPred.alt, danger });
-        integrateOrbitalStep(simPred, elapsed + tau, stepDt);
+        const slot = predPointsPool[i];
+        slot.tau = tau;
+        slot.x = px;
+        slot.y = py;
+        slot.alt = simPredScratch.alt;
+        slot.danger = danger;
+        integrateOrbitalStep(simPredScratch, elapsed + tau, stepDt);
       }
 
-      // Draw batched dashed green/red predicted trajectory polylines (1-3 strokes instead of 84!)
-      ctx.save();
-      ctx.lineWidth = 2.4;
-      ctx.setLineDash([7, 5]);
-      if (predPoints.length > 1) {
-        let segStart = 0;
-        while (segStart < predPoints.length - 1) {
-          const isDanger = predPoints[segStart + 1].danger;
-          ctx.strokeStyle = isDanger ? '#ef4444' : '#4ade80';
-          ctx.beginPath();
-          ctx.moveTo(predPoints[segStart].x, predPoints[segStart].y);
-          let j = segStart + 1;
-          while (j < predPoints.length && predPoints[j].danger === isDanger) {
-            ctx.lineTo(predPoints[j].x, predPoints[j].y);
-            j++;
-          }
-          ctx.stroke();
-          segStart = j - 1;
+      // Draw batched dashed prediction polylines
+      ctx.lineWidth = 2;
+      ctx.setLineDash(FUI_DASH_ISO_OUTER);
+      ctx.lineDashOffset = -animTime * 28;
+      let segStart = 0;
+      while (segStart < predCount - 1) {
+        const isDanger = predPointsPool[segStart + 1].danger;
+        ctx.strokeStyle = isDanger ? '#FF3B30' : '#38BDF8';
+        ctx.beginPath();
+        ctx.moveTo(predPointsPool[segStart].x, predPointsPool[segStart].y);
+        let j = segStart + 1;
+        while (j < predCount && predPointsPool[j].danger === isDanger) {
+          ctx.lineTo(predPointsPool[j].x, predPointsPool[j].y);
+          j++;
         }
+        ctx.stroke();
+        segStart = j - 1;
       }
-      ctx.setLineDash([]);
+      ctx.setLineDash(FUI_DASH_NONE);
+      ctx.lineDashOffset = 0;
 
-      // Draw 2s interval dots along prediction curve
-      for (const pt of predPoints) {
+      // 2s interval ticks along prediction curve
+      for (let i = 0; i < predCount; i++) {
+        const pt = predPointsPool[i];
         if (Math.abs(pt.tau % 2) < 0.05 && pt.tau > 0.5) {
-          ctx.fillStyle = pt.danger ? '#f87171' : '#86efac';
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 3.2, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.fillStyle = pt.danger ? '#FF3B30' : '#FFFFFF';
+          ctx.fillRect(pt.x - 2, pt.y - 2, 4, 4);
         }
       }
 
-      // Conjunction alert diamond marker
-      if (predictedImpactPoint) {
-        const pulse = 9 + Math.sin(animTime * 12) * 2.8;
-        ctx.strokeStyle = '#fb7185';
-        ctx.lineWidth = 2.2;
+      // Conjunction alert diamond marker + CAD leader (zero rounded box)
+      if (impactScratch.valid) {
+        const pulse = 9 + Math.sin(animTime * 12) * 2.5;
+        ctx.strokeStyle = '#FF3B30';
+        ctx.lineWidth = 1.8;
         ctx.beginPath();
-        ctx.moveTo(predictedImpactPoint.x, predictedImpactPoint.y - pulse);
-        ctx.lineTo(predictedImpactPoint.x + pulse, predictedImpactPoint.y);
-        ctx.lineTo(predictedImpactPoint.x, predictedImpactPoint.y + pulse);
-        ctx.lineTo(predictedImpactPoint.x - pulse, predictedImpactPoint.y);
+        ctx.moveTo(impactScratch.x, impactScratch.y - pulse);
+        ctx.lineTo(impactScratch.x + pulse, impactScratch.y);
+        ctx.lineTo(impactScratch.x, impactScratch.y + pulse);
+        ctx.lineTo(impactScratch.x - pulse, impactScratch.y);
         ctx.closePath();
         ctx.stroke();
 
-        // Inner pulsing alert core diamond
-        const innerP = pulse * 0.52;
-        ctx.fillStyle = 'rgba(239, 68, 68, 0.85)';
+        const innerP = pulse * 0.48;
+        ctx.fillStyle = '#FF3B30';
         ctx.beginPath();
-        ctx.moveTo(predictedImpactPoint.x, predictedImpactPoint.y - innerP);
-        ctx.lineTo(predictedImpactPoint.x + innerP, predictedImpactPoint.y);
-        ctx.lineTo(predictedImpactPoint.x, predictedImpactPoint.y + innerP);
-        ctx.lineTo(predictedImpactPoint.x - innerP, predictedImpactPoint.y);
+        ctx.moveTo(impactScratch.x, impactScratch.y - innerP);
+        ctx.lineTo(impactScratch.x + innerP, impactScratch.y);
+        ctx.lineTo(impactScratch.x, impactScratch.y + innerP);
+        ctx.lineTo(impactScratch.x - innerP, impactScratch.y);
         ctx.closePath();
         ctx.fill();
 
-        ctx.fillStyle = 'rgba(127, 29, 29, 0.92)';
-        const msg = predictedImpactPoint.label;
-        ctx.font = '700 13.5px "Noto Sans SC", system-ui, sans-serif';
-        const mw = ctx.measureText(msg).width + 18;
-        roundRectPath(ctx, predictedImpactPoint.x - mw * 0.5, predictedImpactPoint.y - 36, mw, 24, 4);
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(252, 165, 165, 0.65)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        ctx.fillStyle = '#fecaca';
-        ctx.textAlign = 'center';
-        ctx.fillText(msg, predictedImpactPoint.x, predictedImpactPoint.y - 19.5);
+        const flipL = impactScratch.x + 210 > rRight;
+        drawFuiLeader(
+          ctx,
+          impactScratch.x,
+          impactScratch.y + pulse,
+          flipL ? -18 : 18,
+          36,
+          156,
+          '#FF3B30',
+          impactScratch.label,
+          '#FF3B30',
+          '700 12px "JetBrains Mono", "Noto Sans SC", monospace'
+        );
       }
-      ctx.restore();
 
-      // --- Incoming Orbital Debris & Conjunction Warning Boxes ---
-      for (const d of debrisList) {
+      // --- Incoming Orbital Debris & Hatched Conjunction Envelopes ---
+      const debrisHatch = getHatchingPattern(
+        ctx,
+        'rgba(255, 59, 48, 0.44)',
+        7,
+        1.1,
+        'rgba(255, 59, 48, 0.07)'
+      );
+      for (let i = 0; i < debrisList.length; i++) {
+        const d = debrisList[i];
         const tRem = d.tArrival - elapsed;
         if (tRem > RADAR_LEAD_SEC + 0.6 || tRem < -RADAR_TRAIL_SEC) continue;
 
@@ -1345,56 +1393,45 @@ export const debrisGame: GameModule = {
         ctx.save();
         ctx.globalAlpha = fadeAlpha;
 
-        // Yellow Caution Box
-        ctx.fillStyle = 'rgba(245, 158, 11, 0.09)';
-        ctx.strokeStyle = 'rgba(245, 158, 11, 0.52)';
-        ctx.lineWidth = 1.1;
-        ctx.setLineDash([4, 3]);
+        // Yellow Caution Envelope (#FFE600 dashed contour)
+        ctx.fillStyle = 'rgba(255, 230, 0, 0.04)';
+        ctx.strokeStyle = 'rgba(255, 230, 0, 0.5)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash(FUI_DASH_FINE);
         ctx.fillRect(dx - yw * 0.5, dy - yh * 0.5, yw, yh);
         ctx.strokeRect(dx - yw * 0.5, dy - yh * 0.5, yw, yh);
-        ctx.setLineDash([]);
+        ctx.setLineDash(FUI_DASH_NONE);
 
-        // Red High-Probability Conjunction Warning Box
-        const redPulse = 0.2 + 0.12 * Math.sin(animTime * 8 + d.seed);
-        ctx.fillStyle = `rgba(239, 68, 68, ${redPulse})`;
-        ctx.strokeStyle = '#f43f5e';
-        ctx.lineWidth = 1.6;
+        // Red High-Probability Conjunction Warning Zone (45° Hatched!)
+        ctx.fillStyle = debrisHatch ?? 'rgba(255, 59, 48, 0.18)';
         ctx.fillRect(dx - rw * 0.5, dy - rh * 0.5, rw, rh);
+        ctx.strokeStyle = '#FF3B30';
+        ctx.lineWidth = 1.2;
         ctx.strokeRect(dx - rw * 0.5, dy - rh * 0.5, rw, rh);
 
-        // Corner brackets on Red Warning Box
-        const br = 6;
-        const rx1 = dx - rw * 0.5;
-        const ry1 = dy - rh * 0.5;
-        const rx2 = dx + rw * 0.5;
-        const ry2 = dy + rh * 0.5;
-        ctx.strokeStyle = '#fda4af';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(rx1, ry1 + br); ctx.lineTo(rx1, ry1); ctx.lineTo(rx1 + br, ry1);
-        ctx.moveTo(rx2 - br, ry1); ctx.lineTo(rx2, ry1); ctx.lineTo(rx2, ry1 + br);
-        ctx.moveTo(rx1, ry2 - br); ctx.lineTo(rx1, ry2); ctx.lineTo(rx1 + br, ry2);
-        ctx.moveTo(rx2 - br, ry2); ctx.lineTo(rx2, ry2); ctx.lineTo(rx2, ry2 - br);
-        ctx.stroke();
+        ctx.save();
+        ctx.translate(dx, dy);
+        drawCornerBrackets(ctx, rw * 0.5 + 3, rh * 0.5 + 3, 6, '#FF3B30', 1.4);
+        ctx.restore();
 
-        // Crisp plasma/ionization tail streak (flat lines, no gradients/lighter)
-        const tailLen = 34 + (d.relSpeed - 8) * 8;
-        ctx.strokeStyle = 'rgba(251, 113, 133, 0.38)';
-        ctx.lineWidth = 5;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(dx, dy);
-        ctx.lineTo(dx + tailLen, dy);
-        ctx.stroke();
+        // 3-layer additive wake streak (zero shadowBlur/gradients)
+        const tailLen = 36 + (d.relSpeed - 8) * 8;
+        drawFuiBeam3Layer(
+          ctx,
+          dx,
+          dy,
+          dx + tailLen,
+          dy,
+          'rgba(255, 59, 48, 0.22)',
+          'rgba(255, 255, 255, 0.85)',
+          '#FF3B30',
+          95,
+          animTime,
+          4.5,
+          1.2,
+          2
+        );
 
-        ctx.strokeStyle = 'rgba(254, 202, 202, 0.8)';
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.moveTo(dx, dy);
-        ctx.lineTo(dx + tailLen * 0.72, dy);
-        ctx.stroke();
-
-        // 3D Derelict Orbital Satellite / Debris Fragment Model
         drawDebrisModel3D(ctx, {
           x: dx,
           y: dy,
@@ -1404,19 +1441,18 @@ export const debrisGame: GameModule = {
           danger: true,
         });
 
-        // Live Conjunction Countdown & Velocity Label
         if (tRem > -0.2) {
-          ctx.fillStyle = '#fecdd3';
-          ctx.font = '700 13.5px "JetBrains Mono", monospace';
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = '700 12px "JetBrains Mono", monospace';
           ctx.textAlign = 'center';
           ctx.fillText(
             `T-${Math.max(0, tRem).toFixed(1)}s · ${d.relSpeed.toFixed(1)} km/s`,
             dx,
             dy - rh * 0.5 - 8
           );
-          ctx.fillStyle = '#fde68a';
-          ctx.font = '700 12.5px "JetBrains Mono", monospace';
-          ctx.fillText(`${d.alt.toFixed(0)} km`, dx, dy + rh * 0.5 + 15);
+          ctx.fillStyle = '#FFE600';
+          ctx.font = '600 11px "JetBrains Mono", monospace';
+          ctx.fillText(`${d.alt.toFixed(0)} km`, dx, dy + rh * 0.5 + 14);
         }
 
         ctx.restore();
@@ -1426,26 +1462,25 @@ export const debrisGame: GameModule = {
       const pitch = clamp(-vz * 0.055, -0.22, 0.22);
       drawStation(stX, stY, pitch);
 
-      // Station live altitude tag
-      ctx.save();
-      const altTxt = `${alt.toFixed(1)}km (${vz >= 0 ? '+' : ''}${vz.toFixed(1)})`;
-      ctx.font = '700 13.5px "JetBrains Mono", monospace';
-      const altW = Math.max(136, ctx.measureText(altTxt).width + 18);
-      ctx.fillStyle = 'rgba(7, 17, 34, 0.9)';
-      roundRectPath(ctx, stX - altW * 0.5 - 12, stY - 42, altW, 25, 5);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      ctx.fillStyle = '#e0f2fe';
-      ctx.textAlign = 'center';
-      ctx.fillText(altTxt, stX - 12, stY - 25);
-      ctx.restore();
+      // FUI 45° leader tag for station altitude (zero dark rounded box!)
+      drawFuiLeader(
+        ctx,
+        stX + 26,
+        stY - 22,
+        14,
+        -16,
+        118,
+        '#38BDF8',
+        `天宫 ${alt.toFixed(1)} km`,
+        '#FFFFFF',
+        '700 12.5px "JetBrains Mono", "Noto Sans SC", monospace',
+        `垂直率 ${vz >= 0 ? '+' : ''}${vz.toFixed(1)} km/s`,
+        'rgba(255, 255, 255, 0.5)',
+        '500 10.5px "JetBrains Mono", "Noto Sans SC", monospace'
+      );
 
       // --- Physics Overlay (`V`) ---
       if (physicsOverlay) {
-        ctx.save();
-        // Vertical transfer velocity vector
         if (Math.abs(vz) > 0.12) {
           drawVectorArrow(
             ctx,
@@ -1453,12 +1488,11 @@ export const debrisGame: GameModule = {
             stY,
             stX,
             stY - clamp(vz * 16, -64, 64),
-            '#4ade80',
+            '#38BDF8',
             `v_z ${vz >= 0 ? '+' : ''}${vz.toFixed(1)}`
           );
         }
 
-        // Atmospheric drag acceleration vector (visibly grows during Level 3 Solar Storm!)
         const dragLen = clamp(currentDragRate * 68, 12, 68);
         drawVectorArrow(
           ctx,
@@ -1466,107 +1500,99 @@ export const debrisGame: GameModule = {
           stY,
           stX + 26,
           stY + dragLen,
-          stormInfo.mult > 1.2 ? '#ef4444' : '#f59e0b',
+          stormInfo.mult > 1.2 ? '#FF3B30' : '#FFE600',
           `大气阻力 -${currentDragRate.toFixed(2)} km/s`
         );
 
-        // Hohmann transfer formula badge near prediction curve
-        const midPt = predPoints[Math.min(predPoints.length - 1, 36)];
+        const midPt = predPointsPool[Math.min(predCount - 1, 36)];
         if (midPt) {
-          const hTxt = '霍曼变轨 Δv ≈ (v/4)·(Δr/r)';
-          ctx.font = '700 13px "JetBrains Mono", "Noto Sans SC", monospace';
-          const hw = ctx.measureText(hTxt).width + 20;
-          ctx.fillStyle = 'rgba(4, 11, 24, 0.9)';
-          roundRectPath(ctx, midPt.x - hw * 0.5, midPt.y - 38, hw, 26, 5);
-          ctx.fill();
-          ctx.strokeStyle = 'rgba(74, 222, 128, 0.55)';
-          ctx.lineWidth = 1;
-          ctx.stroke();
-          ctx.fillStyle = '#86efac';
-          ctx.textAlign = 'center';
-          ctx.fillText(hTxt, midPt.x, midPt.y - 20.5);
+          drawFuiLeader(
+            ctx,
+            midPt.x,
+            midPt.y,
+            14,
+            -18,
+            168,
+            '#38BDF8',
+            '霍曼变轨 Δv ≈ (v/4)·(Δr/r)',
+            '#38BDF8',
+            '700 11.5px "JetBrains Mono", "Noto Sans SC", monospace'
+          );
         }
 
-        // Nearest debris Kinetic Energy Ek = ½mv² & Miss Distance Δh readout
         const nearest = findNearestUpcomingDebris();
         if (nearest && nearest.tArrival - elapsed <= RADAR_LEAD_SEC) {
           const ekMj =
             (0.5 * (nearest.massGrams / 1000) * Math.pow(nearest.relSpeed * 1000, 2)) / 1e6;
           const dh = Math.abs(alt - nearest.alt);
           const line1 = `最近目标 ${nearest.label} (${nearest.massGrams}g @ ${nearest.relSpeed.toFixed(1)} km/s)`;
-          const line2 = `Ek = ½mv² = ${ekMj >= 1 ? `${ekMj.toFixed(2)} MJ` : `${(ekMj * 1000).toFixed(0)} kJ`}`;
+          const line2 = `动能 Ek = ½mv² = ${ekMj >= 1 ? `${ekMj.toFixed(2)} MJ` : `${(ekMj * 1000).toFixed(0)} kJ`}`;
           const line3 = `当前错开 Δh = ${dh.toFixed(1)} km`;
-          ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
+          ctx.font = '600 12px "JetBrains Mono", "Noto Sans SC", monospace';
           const cardW = Math.max(308, ctx.measureText(line1).width + 24);
-          const cardH = 74;
+          const cardH = 72;
           const cxCard = rRight - cardW - 14;
           const cyCard = rTop + 26;
 
-          ctx.fillStyle = 'rgba(6, 13, 28, 0.92)';
-          roundRectPath(ctx, cxCard, cyCard, cardW, cardH, 8);
-          ctx.fill();
-          ctx.strokeStyle = dh < nearest.redHalfAlt ? '#ef4444' : 'rgba(244, 63, 94, 0.55)';
-          ctx.lineWidth = 1.2;
-          ctx.stroke();
+          ctx.fillStyle = 'rgba(9, 11, 14, 0.8)';
+          ctx.fillRect(cxCard, cyCard, cardW, cardH);
+          ctx.strokeStyle = dh < nearest.redHalfAlt ? '#FF3B30' : 'rgba(255, 255, 255, 0.22)';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(cxCard, cyCard, cardW, cardH);
 
-          ctx.fillStyle = '#fda4af';
+          ctx.fillStyle = '#FFFFFF';
           ctx.textAlign = 'left';
-          ctx.fillText(line1, cxCard + 12, cyCard + 21);
-          ctx.fillStyle = '#fde68a';
-          ctx.fillText(line2, cxCard + 12, cyCard + 43);
-          ctx.fillStyle = dh >= nearest.yellowHalfAlt ? '#86efac' : dh >= nearest.redHalfAlt ? '#fbbf24' : '#fca5a5';
-          ctx.fillText(line3, cxCard + 12, cyCard + 64);
+          ctx.fillText(line1, cxCard + 12, cyCard + 20);
+          ctx.fillStyle = '#FFE600';
+          ctx.fillText(line2, cxCard + 12, cyCard + 42);
+          ctx.fillStyle = dh >= nearest.yellowHalfAlt ? '#38BDF8' : dh >= nearest.redHalfAlt ? '#FFE600' : '#FF3B30';
+          ctx.fillText(line3, cxCard + 12, cyCard + 62);
 
-          // Dashed miss-distance vertical bracket if close
           const nx = timeToX(Math.max(0, nearest.tArrival - elapsed));
           const ny = altToY(nearest.alt);
-          ctx.strokeStyle = 'rgba(253, 224, 71, 0.45)';
-          ctx.setLineDash([3, 3]);
+          ctx.strokeStyle = 'rgba(255, 230, 0, 0.45)';
+          ctx.setLineDash(FUI_DASH_ALERT);
           ctx.beginPath();
           ctx.moveTo(nx, ny);
           ctx.lineTo(nx, stY);
           ctx.stroke();
-          ctx.setLineDash([]);
+          ctx.setLineDash(FUI_DASH_NONE);
         }
-        ctx.restore();
       }
 
-      // Solar Storm Active Banner inside top center of Radar
+      // Solar Storm Active CAD Alert Banner (zero rounded box)
       if (currentStormLabel) {
-        ctx.save();
-        const stormTxt = `太阳风暴 · ${currentStormLabel}`;
-        ctx.font = '700 14.5px "Noto Sans SC", system-ui, sans-serif';
-        const bw = Math.max(340, ctx.measureText(stormTxt).width + 36);
+        const stormTxt = `[!] 太阳风暴 · ${currentStormLabel}`;
+        ctx.font = '700 13px "JetBrains Mono", "Noto Sans SC", monospace';
+        const bw = Math.max(320, ctx.measureText(stormTxt).width + 32);
         const bx = (rLeft + rRight) * 0.5 - bw * 0.5;
-        const by = rTop + 26;
-        ctx.fillStyle = `rgba(154, 52, 18, ${0.84 + 0.14 * Math.sin(animTime * 8)})`;
-        roundRectPath(ctx, bx, by, bw, 30, 6);
-        ctx.fill();
-        ctx.strokeStyle = '#fb923c';
-        ctx.lineWidth = 1.3;
-        ctx.stroke();
-        ctx.fillStyle = '#ffedd5';
+        const by = rTop + 28;
+        ctx.fillStyle = 'rgba(9, 11, 14, 0.82)';
+        ctx.fillRect(bx, by, bw, 28);
+        ctx.strokeStyle = '#FF3B30';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx, by, bw, 28);
+        ctx.fillStyle = '#FF3B30';
         ctx.textAlign = 'center';
-        ctx.fillText(stormTxt, (rLeft + rRight) * 0.5, by + 20);
-        ctx.restore();
+        ctx.fillText(stormTxt, (rLeft + rRight) * 0.5, by + 19);
       }
 
-      // Clean-pass / Close-call floating status banner
+      // Clean-pass / Close-call floating CAD underline banner (zero rounded box)
       if (statusBanner) {
         ctx.save();
-        ctx.font = '700 14.5px "JetBrains Mono", "Noto Sans SC", monospace';
-        const bw = Math.max(290, ctx.measureText(statusBanner.text).width + 32);
-        const bx = (rLeft + rRight) * 0.5 - bw * 0.5;
-        const by = rBot - 42;
-        ctx.fillStyle = 'rgba(7, 15, 29, 0.92)';
-        roundRectPath(ctx, bx, by, bw, 30, 6);
-        ctx.fill();
+        ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
+        const bw = Math.max(280, ctx.measureText(statusBanner.text).width + 24);
+        const cxMid = (rLeft + rRight) * 0.5;
+        const by = rBot - 20;
         ctx.strokeStyle = statusBanner.color;
-        ctx.lineWidth = 1.2;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cxMid - bw * 0.5, by + 5);
+        ctx.lineTo(cxMid + bw * 0.5, by + 5);
         ctx.stroke();
         ctx.fillStyle = statusBanner.color;
         ctx.textAlign = 'center';
-        ctx.fillText(statusBanner.text, (rLeft + rRight) * 0.5, by + 20);
+        ctx.fillText(statusBanner.text, cxMid, by);
         ctx.restore();
       }
 

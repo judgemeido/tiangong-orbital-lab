@@ -1,5 +1,15 @@
 import {
   clamp,
+  drawCornerBrackets,
+  drawFuiBeam3Layer,
+  drawFuiLeader,
+  drawRadarTickRing,
+  FUI_DASH_ALERT,
+  FUI_DASH_FINE,
+  FUI_DASH_ISO_INNER,
+  FUI_DASH_ISO_OUTER,
+  FUI_DASH_NONE,
+  FUI_SAFE_MARGIN,
   lerp,
   ParticleSystem,
   setupHiDPICanvas,
@@ -13,6 +23,7 @@ import type {
   GameResult,
   MetricStatus,
 } from '../../core/game-interface';
+import { getHatchingPattern } from '../../core/materials';
 
 type SensorBand = 'rgb' | 'ir' | 'sar';
 type EnvZoneKind = 'night' | 'cloud';
@@ -100,8 +111,8 @@ const BAND_META: Record<
     key: 'Q',
     wavelength: '450–700 nm',
     resolution: '0.5 m',
-    color: '#38bdf8',
-    tintBg: 'rgba(14, 165, 233, 0.14)',
+    color: '#FFFFFF',
+    tintBg: 'rgba(255, 255, 255, 0.12)',
     desc: '晴空高精度光学成像 · 遇夜暗/浓云失效',
   },
   ir: {
@@ -110,8 +121,8 @@ const BAND_META: Record<
     key: 'W',
     wavelength: '8–14 μm',
     resolution: '2.0 m',
-    color: '#f59e0b',
-    tintBg: 'rgba(245, 158, 11, 0.14)',
+    color: '#FFE600',
+    tintBg: 'rgba(255, 230, 0, 0.14)',
     desc: '夜视热辐射测温 · 锁定山火与地热异常',
   },
   sar: {
@@ -120,11 +131,16 @@ const BAND_META: Record<
     key: 'E',
     wavelength: 'C-Band 5.4 GHz',
     resolution: '1.0 m',
-    color: '#4ade80',
-    tintBg: 'rgba(74, 222, 128, 0.14)',
+    color: '#38BDF8',
+    tintBg: 'rgba(56, 189, 248, 0.14)',
     desc: '主动微波穿云透雾 · 全天候洪涝与台风测绘',
   },
 };
+
+const ROLL_MARKS = [-30, -15, 0, 15, 30];
+const TURBINE_COLS = [-22, 0, 22];
+const TURBINE_ROWS = [-11, 11];
+const RGB_BAY_COLORS = ['#38BDF8', '#FFE600', '#FF3B30', '#E2E8F0'];
 
 const LEVEL_CONFIGS: LevelConfig[] = [
   {
@@ -187,7 +203,7 @@ const META: GameMeta = {
   moduleName: '问天对地观测平台',
   genre: '多波段遥感抓拍',
   tagline: '操控卫星侧摆取景框，在可见光、热红外与穿云 SAR 雷达间实时切换，完成全天候对地普查',
-  accent: '#4ade80',
+  accent: '#38BDF8',
   hubAnchor: { x: 0.27, y: 0.52 },
   briefingSteps: [
     {
@@ -241,28 +257,6 @@ interface StageRect {
 function hash01(n: number): number {
   const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
   return s - Math.floor(s);
-}
-
-function roundedRect(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number
-): void {
-  const rad = Math.min(r, w * 0.5, h * 0.5);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.lineTo(x + w - rad, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
-  ctx.lineTo(x + w, y + h - rad);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
-  ctx.lineTo(x + rad, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
-  ctx.lineTo(x, y + rad);
-  ctx.quadraticCurveTo(x, y, x + rad, y);
-  ctx.closePath();
 }
 
 function coastlineXNorm(worldY: number): number {
@@ -375,11 +369,28 @@ class EarthObservationGame implements GameInstance {
     this.loop(this.lastTs);
   }
 
+  private cachedStage: StageRect = {
+    x: FUI_SAFE_MARGIN,
+    y: 178,
+    w: 800,
+    h: 400,
+    swathW: 220,
+    swathH: 150,
+    swathY: 300,
+  };
+  private lastStageW = -1;
+  private lastStageH = -1;
+
   private getStageRect(): StageRect {
+    if (this.width === this.lastStageW && this.height === this.lastStageH) {
+      return this.cachedStage;
+    }
+    this.lastStageW = this.width;
+    this.lastStageH = this.height;
     const compact = this.width <= 1380 || this.height <= 790;
     const topSafe = compact ? 154 : 178;
     const botSafe = compact ? 92 : 106;
-    const sidePad = clamp(this.width * 0.032, 22, 48);
+    const sidePad = Math.max(FUI_SAFE_MARGIN, clamp(this.width * 0.032, FUI_SAFE_MARGIN, 48));
     const x = sidePad;
     const y = topSafe;
     const w = Math.max(520, this.width - sidePad * 2);
@@ -387,7 +398,14 @@ class EarthObservationGame implements GameInstance {
     const swathW = clamp(w * 0.21, 206, 258);
     const swathH = clamp(h * 0.31, 134, 174);
     const swathY = y + h * 0.56 - swathH * 0.5;
-    return { x, y, w, h, swathW, swathH, swathY };
+    this.cachedStage.x = x;
+    this.cachedStage.y = y;
+    this.cachedStage.w = w;
+    this.cachedStage.h = h;
+    this.cachedStage.swathW = swathW;
+    this.cachedStage.swathH = swathH;
+    this.cachedStage.swathY = swathY;
+    return this.cachedStage;
   }
 
   private worldYToScreenY(worldY: number, st: StageRect): number {
@@ -1015,8 +1033,8 @@ class EarthObservationGame implements GameInstance {
     const ctx = this.ctx;
     ctx.save();
 
-    // 1. Calm obsidian-titanium outer frame (taste-skill 90%+ neutral ground)
-    ctx.fillStyle = '#050910';
+    // 1. Matte deep-space charcoal outer frame (#090B0E)
+    ctx.fillStyle = '#090B0E';
     ctx.fillRect(0, 0, this.width, this.height);
 
     const st = this.getStageRect();
@@ -1027,18 +1045,14 @@ class EarthObservationGame implements GameInstance {
     ctx.rect(st.x, st.y, st.w, st.h);
     ctx.clip();
 
-    // Base ambient Earth pass (natural daylight/ambient overview outside the active sensor frame)
     this.drawEarthScene(ctx, st, 'ambient');
-
-    // Draw approach target markers outside viewfinder (tactical survey brackets so player sees where to steer)
     this.drawAmbientTargetMarkers(ctx, st);
 
-    // 3. HERO MECHANIC: Real-time Clipped Multi-Band Sensor Swath Viewfinder!
+    // 3. Real-time Clipped Multi-Band Sensor Swath Viewfinder
     const viewX = st.x + this.swathXNorm * st.w - st.swathW * 0.5;
     const viewY = st.swathY;
 
-    // Slight dark exterior focus dim band along swath corridor for instant depth
-    ctx.fillStyle = 'rgba(3, 7, 13, 0.24)';
+    ctx.fillStyle = 'rgba(9, 11, 14, 0.34)';
     ctx.fillRect(st.x, viewY, viewX - st.x, st.swathH);
     ctx.fillRect(viewX + st.swathW, viewY, st.x + st.w - (viewX + st.swathW), st.swathH);
 
@@ -1051,27 +1065,20 @@ class EarthObservationGame implements GameInstance {
     this.drawSensorOverlayEffects(ctx, viewX, viewY, st.swathW, st.swathH);
     ctx.restore();
 
-    // Draw crisp viewfinder bezel, corner brackets, lock reticle, and band tag
     this.drawViewfinderFrame(ctx, st, viewX, viewY);
-
-    // Draw upcoming off-screen approach beacons on the top inner edge
     this.drawApproachBeacons(ctx, st);
-
-    // Draw capture stamps & particles
     this.drawCaptureStamps(ctx);
     this.particles.draw(ctx);
 
-    // Physics overlay (V key)
     if (this.host.hud.isPhysicsOverlayEnabled()) {
       this.drawPhysicsOverlay(ctx, st, viewX, viewY);
     }
 
     ctx.restore(); // end stage clip
 
-    // 4. Architectural viewport border, left latitude ruler, top roll-angle ruler, and top-right orbital timer
+    // 4. FUI viewport border, left latitude ticks, top roll-angle ruler, and telemetry strip
     this.drawStageChrome(ctx, st, viewX);
 
-    // 5. Floating framed status banner (strictly below top roll bar, never colliding with HUD)
     if (this.banner) {
       this.drawFloatingBanner(ctx, st, this.banner);
     }
@@ -1084,49 +1091,46 @@ class EarthObservationGame implements GameInstance {
     st: StageRect,
     mode: 'ambient' | SensorBand
   ): void {
-    // Palette strictly differentiated by physical sensor band (zero violet anywhere!)
     const isIR = mode === 'ir';
     const isSAR = mode === 'sar';
     const isRGB = mode === 'rgb';
 
     const oceanBg = isSAR
-      ? '#040d0a'
+      ? '#090D12'
       : isIR
-        ? '#081322'
+        ? '#0B0E14'
         : isRGB
-          ? '#0c2740'
-          : '#091b2d';
+          ? '#0E141D'
+          : '#090B0E';
     const landFill = isSAR
-      ? '#0d221b'
+      ? '#111821'
       : isIR
-        ? '#112236'
+        ? '#141923'
         : isRGB
-          ? '#1e352a'
-          : '#14231e';
+          ? '#18202A'
+          : '#11151B';
     const shelfStroke = isSAR
-      ? 'rgba(74, 222, 128, 0.34)'
+      ? 'rgba(56, 189, 248, 0.34)'
       : isIR
-        ? 'rgba(56, 189, 248, 0.25)'
-        : 'rgba(56, 189, 248, 0.22)';
+        ? 'rgba(255, 230, 0, 0.24)'
+        : 'rgba(255, 255, 255, 0.16)';
     const coastStroke = isSAR
-      ? '#4ade80'
+      ? '#38BDF8'
       : isIR
-        ? '#60a5fa'
+        ? '#FFE600'
         : isRGB
-          ? '#6ee7b7'
-          : '#3b6d62';
+          ? 'rgba(255, 255, 255, 0.72)'
+          : 'rgba(255, 255, 255, 0.32)';
 
-    // Fill ocean base
     ctx.fillStyle = oceanBg;
     ctx.fillRect(st.x, st.y, st.w, st.h);
 
-    // Subtle ocean bathymetry / radar range lines
     const stepPx = 28;
     const minWorldY = this.scrollY - 60;
     const maxWorldY = this.scrollY + st.h + 60;
     const startSample = Math.floor(minWorldY / stepPx) * stepPx;
 
-    // Coastal shelf halo
+    // Coastal shelf tint
     ctx.beginPath();
     ctx.moveTo(st.x, st.y + st.h + 10);
     for (let wy = startSample; wy <= maxWorldY; wy += stepPx) {
@@ -1137,10 +1141,10 @@ class EarthObservationGame implements GameInstance {
     ctx.lineTo(st.x, st.y - 10);
     ctx.closePath();
     ctx.fillStyle = isSAR
-      ? 'rgba(34, 197, 94, 0.06)'
+      ? 'rgba(56, 189, 248, 0.05)'
       : isIR
-        ? 'rgba(14, 165, 233, 0.08)'
-        : 'rgba(20, 184, 166, 0.09)';
+        ? 'rgba(255, 230, 0, 0.035)'
+        : 'rgba(255, 255, 255, 0.025)';
     ctx.fill();
 
     // Mainland landmass polygon
@@ -1156,7 +1160,7 @@ class EarthObservationGame implements GameInstance {
     ctx.fillStyle = landFill;
     ctx.fill();
 
-    // Mainland elevation contour bands (2 nested inland ridges)
+    // Mainland elevation contour hairlines
     for (let ridge = 1; ridge <= 2; ridge++) {
       ctx.beginPath();
       let started = false;
@@ -1170,11 +1174,7 @@ class EarthObservationGame implements GameInstance {
           ctx.lineTo(rx, sy);
         }
       }
-      ctx.strokeStyle = isSAR
-        ? 'rgba(74, 222, 128, 0.16)'
-        : isIR
-          ? 'rgba(96, 165, 250, 0.14)'
-          : 'rgba(148, 163, 184, 0.12)';
+      ctx.strokeStyle = isSAR ? 'rgba(56, 189, 248, 0.16)' : 'rgba(255, 255, 255, 0.09)';
       ctx.lineWidth = 1;
       ctx.stroke();
     }
@@ -1192,14 +1192,14 @@ class EarthObservationGame implements GameInstance {
         ctx.lineTo(rx, sy);
       }
     }
-    ctx.strokeStyle = isSAR ? '#051510' : isIR ? '#0a1c30' : '#0f3652';
+    ctx.strokeStyle = '#090B0E';
     ctx.lineWidth = 10;
     ctx.stroke();
-    ctx.strokeStyle = isSAR ? 'rgba(74, 222, 128, 0.45)' : shelfStroke;
-    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = shelfStroke;
+    ctx.lineWidth = 1;
     ctx.stroke();
 
-    // Crisp coastline edge
+    // Crisp coastline contour
     ctx.beginPath();
     let cStarted = false;
     for (let wy = startSample; wy <= maxWorldY; wy += stepPx) {
@@ -1213,17 +1213,17 @@ class EarthObservationGame implements GameInstance {
       }
     }
     ctx.strokeStyle = coastStroke;
-    ctx.lineWidth = isSAR || isRGB ? 1.8 : 1.3;
+    ctx.lineWidth = isSAR || isRGB ? 1.4 : 1;
     ctx.stroke();
 
-    // Subtle cartographic lat/lon grid + registration '+' marks scrolling with terrain
+    // Cartographic 1px lat/lon grid (rgba(255,255,255,0.08)) + left latitude scale ticks
     const gridSpacing = 96;
     const firstGridY = Math.floor(minWorldY / gridSpacing) * gridSpacing;
     ctx.strokeStyle = isSAR
-      ? 'rgba(74, 222, 128, 0.08)'
+      ? 'rgba(56, 189, 248, 0.09)'
       : isIR
-        ? 'rgba(56, 189, 248, 0.07)'
-        : 'rgba(148, 163, 184, 0.07)';
+        ? 'rgba(255, 230, 0, 0.06)'
+        : 'rgba(255, 255, 255, 0.08)';
     ctx.lineWidth = 1;
     for (let wy = firstGridY; wy <= maxWorldY; wy += gridSpacing) {
       const sy = this.worldYToScreenY(wy, st);
@@ -1231,24 +1231,31 @@ class EarthObservationGame implements GameInstance {
       ctx.moveTo(st.x, sy);
       ctx.lineTo(st.x + st.w, sy);
       ctx.stroke();
-      if (mode === 'ambient' && sy > st.y + 44 && sy < st.y + st.h - 44) {
+      if (mode === 'ambient' && sy > Math.max(st.y + 44, 210) && sy < st.y + st.h - 44) {
         const lat = (36.4 - wy * 0.0018).toFixed(1);
-        ctx.fillStyle = 'rgba(148, 163, 184, 0.48)';
-        ctx.font = '600 12.5px "Saira", monospace';
-        ctx.textAlign = 'right';
-        ctx.fillText(`${lat}°N`, st.x + st.w - 10, sy - 5);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+        ctx.beginPath();
+        ctx.moveTo(st.x + 4, sy);
+        ctx.lineTo(st.x + 8, sy);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+        ctx.font = '500 10.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`${lat}°N`, st.x + 12, sy);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
       }
     }
     const colCount = 6;
+    ctx.beginPath();
     for (let c = 1; c < colCount; c++) {
       const gx = st.x + (st.w * c) / colCount;
-      ctx.beginPath();
       ctx.moveTo(gx, st.y);
       ctx.lineTo(gx, st.y + st.h);
-      ctx.stroke();
     }
+    ctx.stroke();
 
-    // Coastal city grid blocks (subtle micro-scale land detail)
+    // Coastal city grid blocks
     const cityBlockStep = 220;
     const firstCityY = Math.floor(minWorldY / cityBlockStep) * cityBlockStep;
     for (let wy = firstCityY; wy <= maxWorldY; wy += cityBlockStep) {
@@ -1256,12 +1263,10 @@ class EarthObservationGame implements GameInstance {
       const coastX = coastlineXNorm(wy);
       const cx = st.x + (coastX - 0.075) * st.w;
       ctx.fillStyle = isSAR
-        ? 'rgba(134, 239, 172, 0.24)'
+        ? 'rgba(56, 189, 248, 0.22)'
         : isIR
-          ? 'rgba(251, 191, 36, 0.16)'
-          : isRGB
-            ? 'rgba(203, 213, 225, 0.22)'
-            : 'rgba(148, 163, 184, 0.12)';
+          ? 'rgba(255, 230, 0, 0.16)'
+          : 'rgba(255, 255, 255, 0.14)';
       for (let gx = -1; gx <= 1; gx++) {
         for (let gy = -1; gy <= 1; gy++) {
           if (hash01(wy + gx * 13 + gy * 7) > 0.36) {
@@ -1271,9 +1276,9 @@ class EarthObservationGame implements GameInstance {
       }
     }
 
-    // Draw daylight targets in ambient mode so daytime targets feel alive on the map
     if (mode === 'ambient') {
-      for (const t of this.targets) {
+      for (let i = 0; i < this.targets.length; i++) {
+        const t = this.targets[i];
         if (t.requiredBand !== 'rgb') continue;
         const tx = st.x + t.xNorm * st.w;
         const ty = this.worldYToScreenY(t.worldY, st);
@@ -1282,8 +1287,8 @@ class EarthObservationGame implements GameInstance {
       }
     }
 
-    // Environmental Zones (Night Terminator + Typhoon Cloud Decks)
-    for (const z of this.zones) {
+    for (let i = 0; i < this.zones.length; i++) {
+      const z = this.zones[i];
       const zy = this.worldYToScreenY(z.worldY, st);
       if (zy + z.height < st.y - 80 || zy - z.height > st.y + st.h + 80) continue;
       if (z.kind === 'night') {
@@ -1305,11 +1310,8 @@ class EarthObservationGame implements GameInstance {
     const botY = centerY + height * 0.5;
 
     if (mode === 'ir' || mode === 'sar') {
-      // IR and SAR are immune to night darkness — draw only subtle terminator boundary hairlines
-      ctx.save();
-      ctx.strokeStyle =
-        mode === 'ir' ? 'rgba(245, 158, 11, 0.35)' : 'rgba(74, 222, 128, 0.25)';
-      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = mode === 'ir' ? 'rgba(255, 230, 0, 0.45)' : 'rgba(56, 189, 248, 0.32)';
+      ctx.setLineDash(FUI_DASH_ISO_OUTER);
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(st.x, topY);
@@ -1317,35 +1319,38 @@ class EarthObservationGame implements GameInstance {
       ctx.moveTo(st.x, botY);
       ctx.lineTo(st.x + st.w, botY);
       ctx.stroke();
-      ctx.restore();
+      ctx.setLineDash(FUI_DASH_NONE);
       return;
     }
 
-    // Ambient and RGB are plunged into true orbital night shadow!
-    const grad = ctx.createLinearGradient(0, topY - 38, 0, botY + 38);
-    const maxAlpha = mode === 'rgb' ? 0.9 : 0.82;
-    grad.addColorStop(0, 'rgba(2, 5, 11, 0)');
-    grad.addColorStop(0.16, `rgba(2, 5, 11, ${maxAlpha})`);
-    grad.addColorStop(0.84, `rgba(2, 5, 11, ${maxAlpha})`);
-    grad.addColorStop(1, 'rgba(2, 5, 11, 0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(st.x, topY - 38, st.w, height + 76);
+    // Matte orbital night shadow + subtle dark hatching (zero gradient)
+    const nightHatch = getHatchingPattern(
+      ctx,
+      'rgba(255, 230, 0, 0.08)',
+      14,
+      1,
+      mode === 'rgb' ? 'rgba(9, 11, 14, 0.88)' : 'rgba(9, 11, 14, 0.78)'
+    );
+    ctx.fillStyle = nightHatch ?? 'rgba(9, 11, 14, 0.84)';
+    ctx.fillRect(st.x, topY, st.w, height);
 
-    // Subtle twilight amber rim line along terminator boundary
-    ctx.strokeStyle = 'rgba(245, 158, 11, 0.24)';
+    ctx.strokeStyle = 'rgba(255, 230, 0, 0.42)';
     ctx.lineWidth = 1;
+    ctx.setLineDash(FUI_DASH_ISO_OUTER);
     ctx.beginPath();
     ctx.moveTo(st.x, topY);
     ctx.lineTo(st.x + st.w, topY);
     ctx.moveTo(st.x, botY);
     ctx.lineTo(st.x + st.w, botY);
     ctx.stroke();
+    ctx.setLineDash(FUI_DASH_NONE);
 
     if (mode === 'ambient') {
-      ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
-      ctx.font = '600 13.5px "Saira", "Noto Sans SC", sans-serif';
+      ctx.fillStyle = '#FFE600';
+      ctx.font = '700 12px "JetBrains Mono", "Noto Sans SC", monospace';
       ctx.textAlign = 'right';
-      ctx.fillText('NIGHT TERMINATOR · 晨昏夜暗区（需热红外 IR）', st.x + st.w - 18, topY + 21);
+      ctx.textBaseline = 'top';
+      ctx.fillText('晨昏夜暗区 · 需切换热红外 IR (W)', st.x + st.w - 16, topY + 8);
     }
   }
 
@@ -1361,61 +1366,72 @@ class EarthObservationGame implements GameInstance {
     const ry = z.height * 0.46;
 
     if (mode === 'sar') {
-      // SAR microwaves pierce right through thick rain clouds! Render only a ghostly dotted radar outline
-      ctx.save();
-      ctx.strokeStyle = 'rgba(74, 222, 128, 0.34)';
-      ctx.setLineDash([5, 5]);
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+      ctx.setLineDash(FUI_DASH_ALERT);
+      ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.ellipse(cx, centerY, rx * 0.88, ry * 0.86, 0, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.fillStyle = 'rgba(74, 222, 128, 0.75)';
-      ctx.font = '600 13px "Saira", "Noto Sans SC", sans-serif';
+      ctx.setLineDash(FUI_DASH_NONE);
+      ctx.fillStyle = '#38BDF8';
+      ctx.font = '700 11.5px "JetBrains Mono", "Noto Sans SC", monospace';
       ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
       ctx.fillText('SAR 穿云透视中', cx - rx * 0.72, centerY - ry * 0.62);
-      ctx.restore();
       return;
     }
 
-    // Dense multi-lobe typhoon cloud cover for ambient, RGB, and IR (cold cloud top in IR!)
-    const lobes = 11;
-    ctx.save();
-    for (let i = 0; i < lobes; i++) {
-      const ang = (i / lobes) * Math.PI * 2 + z.seed;
-      const distFrac = i === 0 ? 0 : 0.32 + hash01(z.seed + i * 3.1) * 0.44;
-      const lx = cx + Math.cos(ang) * rx * distFrac;
-      const ly = centerY + Math.sin(ang) * ry * distFrac;
-      const lr = (i === 0 ? 0.58 : 0.34 + hash01(z.seed + i * 5.7) * 0.24) * Math.min(rx, ry * 1.15);
+    // Hatched Optical Attenuation Typhoon Deck (zero radial gradients!)
+    const cloudHatch =
+      mode === 'ir'
+        ? getHatchingPattern(ctx, 'rgba(56, 189, 248, 0.36)', 8, 1.1, 'rgba(11, 18, 28, 0.72)')
+        : getHatchingPattern(ctx, 'rgba(255, 59, 48, 0.32)', 9, 1.1, 'rgba(255, 255, 255, 0.06)');
+    const innerHatch =
+      mode === 'ir'
+        ? getHatchingPattern(ctx, 'rgba(56, 189, 248, 0.56)', 6, 1.2, 'rgba(11, 18, 28, 0.85)')
+        : getHatchingPattern(ctx, 'rgba(255, 59, 48, 0.52)', 6, 1.2, 'rgba(255, 59, 48, 0.08)');
 
-      const cg = ctx.createRadialGradient(lx, ly, lr * 0.1, lx, ly, lr);
-      if (mode === 'ir') {
-        // Cold high-altitude cloud tops (-62 °C) appear icy slate-blue in thermal IR, still blocking the ground!
-        cg.addColorStop(0, 'rgba(56, 189, 248, 0.92)');
-        cg.addColorStop(0.55, 'rgba(30, 64, 108, 0.88)');
-        cg.addColorStop(1, 'rgba(15, 23, 42, 0)');
-      } else {
-        // Sunlit white-slate dense cumulonimbus cloud deck in RGB / ambient
-        cg.addColorStop(0, 'rgba(226, 232, 240, 0.94)');
-        cg.addColorStop(0.58, 'rgba(148, 163, 184, 0.84)');
-        cg.addColorStop(1, 'rgba(71, 85, 105, 0)');
-      }
-      ctx.fillStyle = cg;
+    ctx.save();
+    ctx.translate(cx, centerY);
+
+    if (cloudHatch) {
+      ctx.fillStyle = cloudHatch;
       ctx.beginPath();
-      ctx.arc(lx, ly, lr, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, rx * 0.92, ry * 0.88, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (innerHatch) {
+      ctx.fillStyle = innerHatch;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rx * 0.52, ry * 0.48, 0, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Spiral typhoon wind-band filaments
-    ctx.strokeStyle =
-      mode === 'ir' ? 'rgba(186, 230, 253, 0.36)' : 'rgba(248, 250, 252, 0.42)';
-    ctx.lineWidth = 1.4;
+    // Double-layer thin dashed isobar contours
+    const isoCol = mode === 'ir' ? 'rgba(56, 189, 248, 0.62)' : 'rgba(255, 59, 48, 0.62)';
+    ctx.strokeStyle = isoCol;
+    ctx.lineWidth = 1;
+    ctx.setLineDash(FUI_DASH_ISO_OUTER);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx * 0.92, ry * 0.88, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.setLineDash(FUI_DASH_ISO_INNER);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx * 0.52, ry * 0.48, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash(FUI_DASH_NONE);
+
+    // Spiral typhoon radar filament
+    ctx.strokeStyle = mode === 'ir' ? 'rgba(56, 189, 248, 0.36)' : 'rgba(255, 255, 255, 0.25)';
+    ctx.lineWidth = 1;
     for (let arm = 0; arm < 2; arm++) {
       ctx.beginPath();
-      for (let t = 0; t <= 22; t++) {
-        const frac = t / 22;
+      for (let t = 0; t <= 18; t++) {
+        const frac = t / 18;
         const a = arm * Math.PI + frac * 3.4 + this.elapsed * 0.18 + z.seed;
-        const px = cx + Math.cos(a) * rx * 0.72 * frac;
-        const py = centerY + Math.sin(a) * ry * 0.72 * frac;
+        const px = Math.cos(a) * rx * 0.72 * frac;
+        const py = Math.sin(a) * ry * 0.72 * frac;
         if (t === 0) ctx.moveTo(px, py);
         else ctx.lineTo(px, py);
       }
@@ -1423,44 +1439,41 @@ class EarthObservationGame implements GameInstance {
     }
 
     if (mode === 'ambient') {
-      const cloudTxt = '台风浓云覆盖（需 SAR 穿云）';
-      ctx.font = '600 13.5px "Saira", "Noto Sans SC", sans-serif';
-      const cw = ctx.measureText(cloudTxt).width + 20;
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
-      roundedRect(ctx, cx - cw * 0.5, centerY - ry * 0.82 - 2, cw, 25, 3);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(74, 222, 128, 0.48)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      ctx.fillStyle = '#e2e8f0';
-      ctx.textAlign = 'center';
-      ctx.fillText(cloudTxt, cx, centerY - ry * 0.82 + 15);
+      const flipL = cx + rx * 0.4 + 190 > st.x + st.w;
+      drawFuiLeader(
+        ctx,
+        rx * (flipL ? -0.35 : 0.35),
+        -ry * 0.72,
+        flipL ? -14 : 14,
+        -14,
+        164,
+        '#FF3B30',
+        '[!] 台风浓云覆盖 · 需切 SAR (E)',
+        '#FF3B30',
+        '700 11.5px "JetBrains Mono", "Noto Sans SC", monospace'
+      );
     }
     ctx.restore();
   }
 
   private drawAmbientTargetMarkers(ctx: CanvasRenderingContext2D, st: StageRect): void {
-    for (const t of this.targets) {
+    for (let i = 0; i < this.targets.length; i++) {
+      const t = this.targets[i];
       const tx = st.x + t.xNorm * st.w;
       const ty = this.worldYToScreenY(t.worldY, st);
       if (ty < st.y - 40 || ty > st.y + st.h + 40) continue;
 
       const band = BAND_META[t.requiredBand];
       ctx.save();
+      ctx.translate(tx, ty);
 
       if (t.captured) {
-        // Clean archived badge on passed target
-        ctx.strokeStyle = 'rgba(74, 222, 128, 0.75)';
-        ctx.lineWidth = 1.4;
-        ctx.strokeRect(tx - 18, ty - 14, 36, 28);
-        ctx.font = '600 13.5px "Saira", "Noto Sans SC", sans-serif';
-        const aw = ctx.measureText('✓ 已存档').width + 18;
-        ctx.fillStyle = 'rgba(6, 24, 16, 0.88)';
-        roundedRect(ctx, tx - aw * 0.5, ty + 18, aw, 24, 3);
-        ctx.fill();
-        ctx.fillStyle = '#4ade80';
+        drawCornerBrackets(ctx, 18, 14, 5, '#38BDF8', 1.2);
+        ctx.fillStyle = '#38BDF8';
+        ctx.font = '700 11.5px "JetBrains Mono", "Noto Sans SC", monospace';
         ctx.textAlign = 'center';
-        ctx.fillText('✓ 已存档', tx, ty + 35);
+        ctx.textBaseline = 'top';
+        ctx.fillText('✓ 已存档', 0, 18);
         ctx.restore();
         continue;
       }
@@ -1470,48 +1483,45 @@ class EarthObservationGame implements GameInstance {
         continue;
       }
 
-      // Tactical dashed survey waypoint cue so player knows which corridor to roll towards
-      const pulse = 0.55 + Math.sin(this.elapsed * 5 + t.id) * 0.25;
-      ctx.strokeStyle = band.color;
+      const pulse = 0.65 + Math.sin(this.elapsed * 5 + t.id) * 0.25;
       ctx.globalAlpha = pulse;
-      ctx.lineWidth = 1.4;
-      const r = 20;
-      const cLen = 7;
-      // 4 crisp corner ticks
+      drawCornerBrackets(ctx, 20, 20, 7, band.color, 1.3);
+
+      // Minimal geometric diamond target cue
+      ctx.strokeStyle = band.color;
+      ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(tx - r, ty - r + cLen);
-      ctx.lineTo(tx - r, ty - r);
-      ctx.lineTo(tx - r + cLen, ty - r);
-      ctx.moveTo(tx + r - cLen, ty - r);
-      ctx.lineTo(tx + r, ty - r);
-      ctx.lineTo(tx + r, ty - r + cLen);
-      ctx.moveTo(tx - r, ty + r - cLen);
-      ctx.lineTo(tx - r, ty + r);
-      ctx.lineTo(tx - r + cLen, ty + r);
-      ctx.moveTo(tx + r - cLen, ty + r);
-      ctx.lineTo(tx + r, ty + r);
-      ctx.lineTo(tx + r, ty + r - cLen);
+      ctx.moveTo(0, -5);
+      ctx.lineTo(5, 0);
+      ctx.lineTo(0, 5);
+      ctx.lineTo(-5, 0);
+      ctx.closePath();
       ctx.stroke();
 
-      // Compact pill tag underneath marker
-      ctx.globalAlpha = 0.92;
+      ctx.globalAlpha = 0.94;
       const tag =
         t.requiredBand === 'rgb'
           ? `${t.code} · 晴空`
           : t.requiredBand === 'ir'
             ? `${t.code} · 夜暗热源`
             : `${t.code} · 云下目标`;
-      ctx.font = '600 13.5px "Saira", "Noto Sans SC", sans-serif';
-      const tw = ctx.measureText(tag).width + 18;
-      ctx.fillStyle = 'rgba(7, 12, 20, 0.9)';
-      roundedRect(ctx, tx - tw * 0.5, ty + 24, tw, 25, 3);
-      ctx.fill();
+
+      // FUI underline readout (zero rounded box)
+      const rw = 112;
       ctx.strokeStyle = band.color;
       ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, 20);
+      ctx.lineTo(0, 25);
+      ctx.moveTo(-rw * 0.5, 25);
+      ctx.lineTo(rw * 0.5, 25);
       ctx.stroke();
-      ctx.fillStyle = '#e2e8f0';
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 11.5px "JetBrains Mono", "Noto Sans SC", monospace';
       ctx.textAlign = 'center';
-      ctx.fillText(tag, tx, ty + 41);
+      ctx.textBaseline = 'top';
+      ctx.fillText(tag, 0, 28);
 
       ctx.restore();
     }
@@ -1522,32 +1532,28 @@ class EarthObservationGame implements GameInstance {
     st: StageRect,
     band: SensorBand
   ): void {
-    for (const t of this.targets) {
+    for (let i = 0; i < this.targets.length; i++) {
+      const t = this.targets[i];
       const tx = st.x + t.xNorm * st.w;
       const ty = this.worldYToScreenY(t.worldY, st);
       if (ty < st.swathY - 60 || ty > st.swathY + st.swathH + 60) continue;
 
-      // Enforce true remote sensing physics inside the lens!
-      // - SAR targets are hidden under typhoon clouds unless band === 'sar'
       if (t.requiredBand === 'sar' && band !== 'sar') continue;
-      // - IR targets sit in pitch night: barely dim smudge in RGB, blazing thermal signature in IR, weak faint outline in SAR
       if (t.requiredBand === 'ir' && band === 'rgb') {
-        // Subtle faint smoke hint only
-        ctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
         ctx.beginPath();
-        ctx.arc(tx, ty, 12, 0, Math.PI * 2);
+        ctx.arc(tx, ty, 10, 0, Math.PI * 2);
         ctx.fill();
         continue;
       }
 
       this.drawTargetDetail(ctx, t, tx, ty, band);
 
-      // Capture shock ring
       if (t.captureFlash > 0) {
         ctx.save();
         ctx.strokeStyle = BAND_META[band].color;
         ctx.globalAlpha = t.captureFlash;
-        ctx.lineWidth = 2.4;
+        ctx.lineWidth = 1.8;
         ctx.beginPath();
         ctx.arc(tx, ty, 16 + (1 - t.captureFlash) * 34, 0, Math.PI * 2);
         ctx.stroke();
@@ -1568,17 +1574,16 @@ class EarthObservationGame implements GameInstance {
 
     if (t.visual === 'cargo-ship') {
       ctx.rotate(t.heading);
-      // White Kelvin wake
-      ctx.strokeStyle = mode === 'sar' ? 'rgba(74, 222, 128, 0.45)' : 'rgba(224, 242, 254, 0.55)';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = mode === 'sar' ? 'rgba(56, 189, 248, 0.55)' : 'rgba(255, 255, 255, 0.55)';
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(-26, -3);
       ctx.lineTo(-46, -11);
       ctx.moveTo(-26, 3);
       ctx.lineTo(-46, 11);
       ctx.stroke();
-      // Hull
-      ctx.fillStyle = mode === 'sar' ? '#86efac' : mode === 'ir' ? '#38bdf8' : '#cbd5e1';
+
+      ctx.fillStyle = mode === 'sar' ? '#38BDF8' : mode === 'ir' ? '#FFE600' : '#CBD5E1';
       ctx.beginPath();
       ctx.moveTo(26, 0);
       ctx.lineTo(16, -7);
@@ -1587,30 +1592,27 @@ class EarthObservationGame implements GameInstance {
       ctx.lineTo(16, 7);
       ctx.closePath();
       ctx.fill();
-      // Container bays (crisp RGB color stacks)
       if (mode === 'rgb' || mode === 'ambient') {
-        const colors = ['#0ea5e9', '#f59e0b', '#ef4444', '#14b8a6'];
         for (let i = 0; i < 4; i++) {
-          ctx.fillStyle = colors[i];
+          ctx.fillStyle = RGB_BAY_COLORS[i];
           ctx.fillRect(-18 + i * 8, -4.5, 6.5, 9);
         }
-        ctx.fillStyle = '#f8fafc';
+        ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(-23, -5, 4, 10);
       }
     } else if (t.visual === 'sea-bridge') {
       ctx.rotate(-0.22);
-      ctx.strokeStyle = mode === 'sar' ? '#4ade80' : mode === 'ir' ? '#60a5fa' : '#e2e8f0';
-      ctx.lineWidth = 4.2;
+      ctx.strokeStyle = mode === 'sar' ? '#38BDF8' : mode === 'ir' ? '#FFE600' : '#FFFFFF';
+      ctx.lineWidth = 3.6;
       ctx.beginPath();
       ctx.moveTo(-42, 0);
       ctx.lineTo(42, 0);
       ctx.stroke();
-      // Cable-stayed pylons
-      ctx.fillStyle = mode === 'sar' ? '#bbf7d0' : '#f8fafc';
+      ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(-16, -11, 5, 22);
       ctx.fillRect(11, -11, 5, 22);
-      ctx.strokeStyle = mode === 'sar' ? '#4ade80' : '#38bdf8';
-      ctx.lineWidth = 1.1;
+      ctx.strokeStyle = mode === 'sar' ? '#38BDF8' : 'rgba(255, 255, 255, 0.65)';
+      ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(-34, 0);
       ctx.lineTo(-14, -10);
@@ -1620,38 +1622,33 @@ class EarthObservationGame implements GameInstance {
       ctx.stroke();
     } else if (t.visual === 'oil-slick') {
       ctx.rotate(t.heading);
-      const grad = ctx.createRadialGradient(0, 0, 4, 0, 0, 34);
-      if (mode === 'sar') {
-        // Oil dampens capillary waves -> dark slick in SAR
-        grad.addColorStop(0, 'rgba(2, 6, 4, 0.95)');
-        grad.addColorStop(1, 'rgba(74, 222, 128, 0)');
-      } else {
-        grad.addColorStop(0, 'rgba(15, 23, 42, 0.92)');
-        grad.addColorStop(0.55, 'rgba(20, 184, 166, 0.55)');
-        grad.addColorStop(0.82, 'rgba(245, 158, 11, 0.35)');
-        grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
-      }
-      ctx.fillStyle = grad;
+      const slickHatch = getHatchingPattern(
+        ctx,
+        mode === 'sar' ? 'rgba(56, 189, 248, 0.35)' : 'rgba(255, 230, 0, 0.35)',
+        6,
+        1,
+        'rgba(9, 11, 14, 0.92)'
+      );
+      ctx.fillStyle = slickHatch ?? 'rgba(9, 11, 14, 0.9)';
       ctx.beginPath();
       ctx.ellipse(0, 0, 34, 14, 0.2, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = mode === 'rgb' ? '#2dd4bf' : 'rgba(148,163,184,0.4)';
+      ctx.strokeStyle = mode === 'rgb' ? '#FFE600' : mode === 'sar' ? '#38BDF8' : 'rgba(255,255,255,0.45)';
       ctx.lineWidth = 1;
-      ctx.setLineDash([4, 3]);
+      ctx.setLineDash(FUI_DASH_ISO_OUTER);
       ctx.stroke();
-      ctx.setLineDash([]);
+      ctx.setLineDash(FUI_DASH_NONE);
     } else if (t.visual === 'wind-farm') {
-      // 2x3 offshore wind turbine matrix
-      const cols = [-22, 0, 22];
-      const rows = [-11, 11];
-      for (const gx of cols) {
-        for (const gy of rows) {
-          ctx.fillStyle = mode === 'sar' ? '#86efac' : '#f8fafc';
+      for (let ci = 0; ci < TURBINE_COLS.length; ci++) {
+        for (let ri = 0; ri < TURBINE_ROWS.length; ri++) {
+          const gx = TURBINE_COLS[ci];
+          const gy = TURBINE_ROWS[ri];
+          ctx.fillStyle = mode === 'sar' ? '#38BDF8' : '#FFFFFF';
           ctx.beginPath();
-          ctx.arc(gx, gy, 2.4, 0, Math.PI * 2);
+          ctx.arc(gx, gy, 2.2, 0, Math.PI * 2);
           ctx.fill();
-          ctx.strokeStyle = mode === 'sar' ? '#4ade80' : '#bae6fd';
-          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = mode === 'sar' ? '#38BDF8' : 'rgba(255, 255, 255, 0.78)';
+          ctx.lineWidth = 1.2;
           const baseAng = this.elapsed * 2.1 + gx + gy;
           for (let b = 0; b < 3; b++) {
             const a = baseAng + (b * Math.PI * 2) / 3;
@@ -1663,67 +1660,71 @@ class EarthObservationGame implements GameInstance {
         }
       }
     } else if (t.visual === 'wildfire' || t.visual === 'geothermal' || t.visual === 'night-vessel') {
-      // Thermal IR hero visual: blazing isotherm heat map!
       if (mode === 'ir') {
         const pulse = 1 + Math.sin(this.elapsed * 6.5 + t.id) * 0.08;
-        const outer = ctx.createRadialGradient(0, 0, 2, 0, 0, 36 * pulse);
-        outer.addColorStop(0, '#fefce8');
-        outer.addColorStop(0.28, '#fbbf24');
-        outer.addColorStop(0.62, 'rgba(249, 115, 22, 0.72)');
-        outer.addColorStop(1, 'rgba(239, 68, 68, 0)');
-        ctx.fillStyle = outer;
+        const irHatch = getHatchingPattern(
+          ctx,
+          'rgba(255, 59, 48, 0.55)',
+          6,
+          1.2,
+          'rgba(255, 230, 0, 0.14)'
+        );
+        ctx.fillStyle = irHatch ?? 'rgba(255, 59, 48, 0.25)';
         ctx.beginPath();
-        ctx.arc(0, 0, 36 * pulse, 0, Math.PI * 2);
+        ctx.ellipse(0, 0, 26 * pulse, 18 * pulse, t.heading, 0, Math.PI * 2);
         ctx.fill();
 
-        // Crisp isotherm contour rings
-        ctx.strokeStyle = 'rgba(254, 243, 199, 0.78)';
+        ctx.strokeStyle = '#FF3B30';
         ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.ellipse(0, 0, 14, 10, t.heading, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.strokeStyle = 'rgba(251, 146, 60, 0.65)';
-        ctx.beginPath();
-        ctx.ellipse(2, -1, 24, 18, t.heading, 0, Math.PI * 2);
         ctx.stroke();
 
-        // Temperature readout badge
+        ctx.strokeStyle = '#FFE600';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 14, 9, t.heading, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(0, 0, 4, 0, Math.PI * 2);
+        ctx.fill();
+
         if (t.tempC) {
-          ctx.font = '700 13px "Saira", monospace';
-          const tempStr = `+${t.tempC}°C`;
-          const twTemp = ctx.measureText(tempStr).width + 14;
-          ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
-          roundedRect(ctx, 16, -28, twTemp, 22, 3);
-          ctx.fill();
-          ctx.fillStyle = '#fde68a';
-          ctx.textAlign = 'center';
-          ctx.fillText(tempStr, 16 + twTemp * 0.5, -12.5);
+          drawFuiLeader(
+            ctx,
+            12,
+            -10,
+            12,
+            -14,
+            56,
+            '#FFE600',
+            `+${t.tempC}°C`,
+            '#FFE600',
+            '700 12px "JetBrains Mono", monospace'
+          );
         }
       } else {
-        // Weak radar return in SAR for wildfire
-        ctx.strokeStyle = 'rgba(74, 222, 128, 0.32)';
-        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.34)';
+        ctx.setLineDash(FUI_DASH_ISO_INNER);
         ctx.beginPath();
         ctx.arc(0, 0, 14, 0, Math.PI * 2);
         ctx.stroke();
-        ctx.setLineDash([]);
+        ctx.setLineDash(FUI_DASH_NONE);
       }
     } else if (t.visual === 'flood-levee') {
-      // SAR bright levee banks + dark inundated flood plume spilling through breach
-      ctx.fillStyle = 'rgba(2, 10, 8, 0.92)';
+      ctx.fillStyle = 'rgba(9, 11, 14, 0.92)';
       ctx.beginPath();
       ctx.ellipse(14, 2, 26, 17, 0.25, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#4ade80';
-      ctx.lineWidth = 2.6;
+      ctx.strokeStyle = '#38BDF8';
+      ctx.lineWidth = 2.2;
       ctx.beginPath();
       ctx.moveTo(-10, -24);
       ctx.lineTo(-10, -7);
       ctx.moveTo(-10, 7);
       ctx.lineTo(-10, 24);
       ctx.stroke();
-      // Breach flow arrows
-      ctx.strokeStyle = '#86efac';
+      ctx.strokeStyle = '#FFE600';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(-12, 0);
@@ -1732,33 +1733,31 @@ class EarthObservationGame implements GameInstance {
       ctx.moveTo(14, 0);
       ctx.lineTo(8, 5);
       ctx.stroke();
-      ctx.fillStyle = '#bbf7d0';
-      ctx.font = '700 13px "Saira", "Noto Sans SC", sans-serif';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 11.5px "JetBrains Mono", "Noto Sans SC", monospace';
       ctx.textAlign = 'left';
       ctx.fillText('堤坝决口', 12, -16);
     } else if (t.visual === 'typhoon-eye') {
-      // SAR ocean surface wind-speed vortex rings
       for (let r = 10; r <= 30; r += 10) {
-        ctx.strokeStyle = r === 10 ? '#bbf7d0' : 'rgba(74, 222, 128, 0.65)';
-        ctx.lineWidth = r === 10 ? 2 : 1.3;
-        ctx.setLineDash(r === 10 ? [] : [8, 4]);
+        ctx.strokeStyle = r === 10 ? '#FFFFFF' : 'rgba(56, 189, 248, 0.65)';
+        ctx.lineWidth = r === 10 ? 1.8 : 1;
+        ctx.setLineDash(r === 10 ? FUI_DASH_NONE : FUI_DASH_ISO_OUTER);
         ctx.beginPath();
         ctx.arc(0, 0, r, 0, Math.PI * 2);
         ctx.stroke();
       }
-      ctx.setLineDash([]);
-      ctx.fillStyle = '#04120d';
+      ctx.setLineDash(FUI_DASH_NONE);
+      ctx.fillStyle = '#090B0E';
       ctx.beginPath();
       ctx.arc(0, 0, 7, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#86efac';
-      ctx.font = '700 13px "Saira", monospace';
+      ctx.fillStyle = '#38BDF8';
+      ctx.font = '700 11.5px "JetBrains Mono", "Noto Sans SC", monospace';
       ctx.textAlign = 'center';
-      ctx.fillText('EYE 48m/s', 0, -26);
+      ctx.fillText('风眼 48m/s', 0, -26);
     } else if (t.visual === 'storm-tanker') {
-      // SAR bright metallic double-bounce corner reflector + cross flare!
       ctx.rotate(t.heading);
-      ctx.strokeStyle = 'rgba(134, 239, 172, 0.75)';
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.78)';
       ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(-30, 0);
@@ -1766,10 +1765,10 @@ class EarthObservationGame implements GameInstance {
       ctx.moveTo(0, -18);
       ctx.lineTo(0, 18);
       ctx.stroke();
-      ctx.fillStyle = '#dcfce7';
+      ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(-16, -5, 32, 10);
-      ctx.strokeStyle = '#4ade80';
-      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = '#38BDF8';
+      ctx.lineWidth = 1.5;
       ctx.strokeRect(-18, -7, 36, 14);
     }
 
@@ -1784,39 +1783,36 @@ class EarthObservationGame implements GameInstance {
     vh: number
   ): void {
     if (this.activeBand === 'sar') {
-      // Sweeping SAR range-compression scanline + subtle radar grain hairlines
+      // Zero-gradient SAR range-compression scanline
       const scanY = vy + this.sarScanPhase * vh;
-      const sg = ctx.createLinearGradient(0, scanY - 26, 0, scanY + 6);
-      sg.addColorStop(0, 'rgba(74, 222, 128, 0)');
-      sg.addColorStop(0.85, 'rgba(74, 222, 128, 0.16)');
-      sg.addColorStop(1, 'rgba(134, 239, 172, 0.55)');
-      ctx.fillStyle = sg;
-      ctx.fillRect(vx, scanY - 26, vw, 32);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
+      ctx.fillRect(vx, scanY - 18, vw, 18);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.2)';
+      ctx.fillRect(vx, scanY - 5, vw, 5);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.fillRect(vx, scanY, vw, 1.2);
 
-      // Horizontal range ticks along right edge
-      ctx.strokeStyle = 'rgba(74, 222, 128, 0.32)';
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.34)';
       ctx.lineWidth = 1;
+      ctx.beginPath();
       for (let y = vy + 14; y < vy + vh - 10; y += 14) {
-        ctx.beginPath();
         ctx.moveTo(vx + vw - 7, y);
         ctx.lineTo(vx + vw - 2, y);
-        ctx.stroke();
       }
+      ctx.stroke();
     } else if (this.activeBand === 'ir') {
-      // Thermal IR calibration bar on inner right edge (cold blue -> hot amber-white)
+      // Discrete stepped thermal calibration bar (zero gradient)
       const barX = vx + vw - 10;
       const barY = vy + 24;
       const barH = vh - 48;
-      const tg = ctx.createLinearGradient(0, barY + barH, 0, barY);
-      tg.addColorStop(0, '#0f294a');
-      tg.addColorStop(0.4, '#0ea5e9');
-      tg.addColorStop(0.75, '#f59e0b');
-      tg.addColorStop(1, '#fef9c3');
-      ctx.fillStyle = tg;
-      ctx.fillRect(barX, barY, 4, barH);
+      const segs = 12;
+      const segH = barH / segs;
+      for (let i = 0; i < segs; i++) {
+        ctx.fillStyle = i < 3 ? '#FFFFFF' : i < 7 ? '#FFE600' : i < 10 ? '#FF3B30' : '#38BDF8';
+        ctx.fillRect(barX, barY + i * segH, 4, Math.max(1, segH - 1.5));
+      }
     } else {
-      // RGB crisp optical registration ticks
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(vx + vw * 0.5 - 12, vy + vh * 0.5);
@@ -1826,9 +1822,8 @@ class EarthObservationGame implements GameInstance {
       ctx.stroke();
     }
 
-    // Crisp camera shutter curtain flash
     if (this.shutterFlash > 0) {
-      ctx.fillStyle = `rgba(240, 253, 250, ${this.shutterFlash * 0.38})`;
+      ctx.fillStyle = `rgba(255, 255, 255, ${(this.shutterFlash * 0.35).toFixed(2)})`;
       ctx.fillRect(vx, vy, vw, vh);
     }
   }
@@ -1846,98 +1841,106 @@ class EarthObservationGame implements GameInstance {
     const validLock = hasTarget && this.lockedMismatchBand === null;
     const wrongLock = hasTarget && this.lockedMismatchBand !== null;
 
-    const frameColor = validLock ? '#4ade80' : wrongLock ? '#f59e0b' : bandInfo.color;
+    const frameColor = validLock ? '#FFE600' : wrongLock ? '#FF3B30' : bandInfo.color;
 
-    // Subtle off-nadir satellite sightlines connecting top nadir point to viewfinder corners
+    // 3-layer 'lighter' satellite sightlines from nadir point
     const satX = st.x + st.w * 0.5;
     const satY = st.y + 4;
+    drawFuiBeam3Layer(
+      ctx,
+      satX,
+      satY,
+      vx,
+      vy,
+      'rgba(56, 189, 248, 0.08)',
+      'rgba(255, 255, 255, 0.22)',
+      frameColor,
+      45,
+      this.elapsed,
+      3,
+      1,
+      1.4
+    );
+    drawFuiBeam3Layer(
+      ctx,
+      satX,
+      satY,
+      vx + vw,
+      vy,
+      'rgba(56, 189, 248, 0.08)',
+      'rgba(255, 255, 255, 0.22)',
+      frameColor,
+      45,
+      this.elapsed,
+      3,
+      1,
+      1.4
+    );
+
+    // Subtle radar reticle ring inside viewfinder center
     ctx.save();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
-    ctx.setLineDash([4, 5]);
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(satX, satY);
-    ctx.lineTo(vx, vy);
-    ctx.moveTo(satX, satY);
-    ctx.lineTo(vx + vw, vy);
-    ctx.stroke();
+    ctx.translate(vx + vw * 0.5, vy + vh * 0.5);
+    drawRadarTickRing(
+      ctx,
+      Math.min(vw, vh) * 0.34,
+      'rgba(255, 255, 255, 0.1)',
+      validLock ? '#FFE600' : 'rgba(255, 255, 255, 0.24)',
+      16
+    );
     ctx.restore();
 
-    // Outer 1px perimeter border
-    ctx.strokeStyle = frameColor;
-    ctx.lineWidth = validLock ? 2.2 : 1.5;
+    // Outer 1px border & FUI corner L-brackets
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = 1;
     ctx.strokeRect(vx, vy, vw, vh);
 
-    // Bold Endfield-style corner L-brackets
-    const bLen = validLock ? 18 : 14;
-    ctx.strokeStyle = frameColor;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    // TL
-    ctx.moveTo(vx - 1, vy + bLen);
-    ctx.lineTo(vx - 1, vy - 1);
-    ctx.lineTo(vx + bLen, vy - 1);
-    // TR
-    ctx.moveTo(vx + vw - bLen, vy - 1);
-    ctx.lineTo(vx + vw + 1, vy - 1);
-    ctx.lineTo(vx + vw + 1, vy + bLen);
-    // BL
-    ctx.moveTo(vx - 1, vy + vh - bLen);
-    ctx.lineTo(vx - 1, vy + vh + 1);
-    ctx.lineTo(vx + bLen, vy + vh + 1);
-    // BR
-    ctx.moveTo(vx + vw - bLen, vy + vh + 1);
-    ctx.lineTo(vx + vw + 1, vy + vh + 1);
-    ctx.lineTo(vx + vw + 1, vy + vh - bLen);
-    ctx.stroke();
+    ctx.save();
+    ctx.translate(vx + vw * 0.5, vy + vh * 0.5);
+    drawCornerBrackets(ctx, vw * 0.5 + 1, vh * 0.5 + 1, validLock ? 18 : 14, frameColor, 2.2);
+    ctx.restore();
 
-    // Top-left sensor band badge attached directly above frame
+    // Top-left sensor band FUI baseline readout (zero rounded box)
     const badgeText = `${bandInfo.name} · ${bandInfo.wavelength}`;
-    ctx.font = '700 14px "Saira", "Noto Sans SC", sans-serif';
-    const bw = ctx.measureText(badgeText).width + 20;
-    ctx.fillStyle = 'rgba(6, 11, 18, 0.94)';
-    roundedRect(ctx, vx, vy - 30, bw, 26, 3);
-    ctx.fill();
     ctx.strokeStyle = frameColor;
-    ctx.lineWidth = 1.1;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(vx, vy - 7);
+    ctx.lineTo(vx + Math.min(vw, 220), vy - 7);
     ctx.stroke();
     ctx.fillStyle = frameColor;
+    ctx.font = '700 12.5px "JetBrains Mono", "Noto Sans SC", monospace';
     ctx.textAlign = 'left';
-    ctx.fillText(badgeText, vx + 10, vy - 12);
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(badgeText, vx + 2, vy - 10);
 
-    // Bottom status bar directly below viewfinder (Lock status / Band mismatch guidance)
+    // Bottom status line below viewfinder (zero rounded box)
     let statusText = '侧摆对准过境目标 · Q/W/E 切波段';
-    let statusColor = '#cbd5e1';
+    let statusColor = 'rgba(255, 255, 255, 0.78)';
     if (validLock) {
       statusText = '焦点锁定 · 点击或按 Space 抓拍';
-      statusColor = '#4ade80';
+      statusColor = '#FFE600';
     } else if (wrongLock && this.lockedMismatchBand) {
       const need = BAND_META[this.lockedMismatchBand];
-      statusText = `波段不匹配 · 请按 ${need.key} 切 ${need.name}`;
-      statusColor = '#fbbf24';
+      statusText = `[!] 波段不匹配 · 请按 ${need.key} 切 ${need.name}`;
+      statusColor = '#FF3B30';
     }
-    ctx.font = '700 14.5px "Saira", "Noto Sans SC", sans-serif';
-    const sw = Math.max(vw, ctx.measureText(statusText).width + 26);
-    const sx = vx + (vw - sw) * 0.5;
-    ctx.fillStyle = 'rgba(6, 11, 18, 0.94)';
-    roundedRect(ctx, sx, vy + vh + 6, sw, 28, 3);
-    ctx.fill();
-    ctx.strokeStyle = validLock
-      ? 'rgba(74, 222, 128, 0.75)'
-      : wrongLock
-        ? 'rgba(245, 158, 11, 0.78)'
-        : 'rgba(148, 163, 184, 0.34)';
-    ctx.lineWidth = 1.1;
+    ctx.strokeStyle = validLock ? '#FFE600' : wrongLock ? '#FF3B30' : 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(vx, vy + vh + 8);
+    ctx.lineTo(vx + vw, vy + vh + 8);
     ctx.stroke();
     ctx.fillStyle = statusColor;
+    ctx.font = '700 12.5px "JetBrains Mono", "Noto Sans SC", monospace';
     ctx.textAlign = 'center';
-    ctx.fillText(statusText, vx + vw * 0.5, vy + vh + 25);
+    ctx.textBaseline = 'top';
+    ctx.fillText(statusText, vx + vw * 0.5, vy + vh + 12);
   }
 
   private drawApproachBeacons(ctx: CanvasRenderingContext2D, st: StageRect): void {
-    // Preview targets about to enter from the top within the next ~340px
-    const leftSafeBeacon = this.host.hud.isPhysicsOverlayEnabled() ? 404 : 112;
-    for (const t of this.targets) {
+    const leftSafeBeacon = this.host.hud.isPhysicsOverlayEnabled() ? 456 : 112;
+    for (let i = 0; i < this.targets.length; i++) {
+      const t = this.targets[i];
       if (t.captured || t.missed) continue;
       const ty = this.worldYToScreenY(t.worldY, st);
       if (ty < st.y - 26 && ty > st.y - 340) {
@@ -1945,79 +1948,81 @@ class EarthObservationGame implements GameInstance {
         const band = BAND_META[t.requiredBand];
         const tag =
           t.requiredBand === 'rgb'
-            ? '▼ 晴空目标'
+            ? '▼ 晴空目标 (Q)'
             : t.requiredBand === 'ir'
-              ? '▼ 夜暗热源 (IR)'
-              : '▼ 浓云目标 (SAR)';
-        ctx.save();
-        ctx.font = '700 13.5px "Saira", "Noto Sans SC", sans-serif';
-        const w = ctx.measureText(tag).width + 18;
-        ctx.fillStyle = 'rgba(7, 12, 20, 0.92)';
-        roundedRect(ctx, tx - w * 0.5, st.y + 8, w, 26, 3);
-        ctx.fill();
+              ? '▼ 夜暗热源 (W)'
+              : '▼ 浓云目标 (E)';
+        ctx.font = '700 12px "JetBrains Mono", "Noto Sans SC", monospace';
+        const w = ctx.measureText(tag).width + 14;
         ctx.strokeStyle = band.color;
-        ctx.lineWidth = 1.1;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(tx - w * 0.5, st.y + 28);
+        ctx.lineTo(tx + w * 0.5, st.y + 28);
         ctx.stroke();
         ctx.fillStyle = band.color;
         ctx.textAlign = 'center';
-        ctx.fillText(tag, tx, st.y + 26);
-        ctx.restore();
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(tag, tx, st.y + 25);
       }
     }
   }
 
   private drawCaptureStamps(ctx: CanvasRenderingContext2D): void {
-    for (const s of this.stamps) {
+    for (let i = 0; i < this.stamps.length; i++) {
+      const s = this.stamps[i];
       const alpha = clamp(s.life / (s.maxLife * 0.55), 0, 1);
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.font = '700 14.5px "Saira", "Noto Sans SC", sans-serif';
-      const w = ctx.measureText(s.label).width + 22;
-      ctx.fillStyle = 'rgba(6, 18, 14, 0.94)';
-      roundedRect(ctx, s.x - w * 0.5, s.y - 38, w, 28, 3);
-      ctx.fill();
-      ctx.strokeStyle = BAND_META[s.band].color;
-      ctx.lineWidth = 1.2;
+      ctx.font = '700 13px "JetBrains Mono", "Noto Sans SC", monospace';
+      const w = ctx.measureText(s.label).width + 16;
+      const col = BAND_META[s.band].color;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(s.x - w * 0.5, s.y - 14);
+      ctx.lineTo(s.x + w * 0.5, s.y - 14);
       ctx.stroke();
-      ctx.fillStyle = '#dcfce7';
+      ctx.fillStyle = '#FFFFFF';
       ctx.textAlign = 'center';
-      ctx.fillText(s.label, s.x, s.y - 19);
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(s.label, s.x, s.y - 17);
       ctx.restore();
     }
   }
 
   private drawStageChrome(ctx: CanvasRenderingContext2D, st: StageRect, viewX: number): void {
-    // Clean 1px architectural frame around Earth viewport
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+    // Clean 1px architectural FUI frame around Earth viewport
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
     ctx.lineWidth = 1;
     ctx.strokeRect(st.x, st.y, st.w, st.h);
 
-    // Top roll-angle ruler strip (centered cleanly in the open channel between left & right HUD panels)
+    // Top roll-angle ruler strip
     const rulerY = st.y - 12;
     const rulerCx = st.x + st.w * 0.5;
     const rulerHalf = clamp((st.w - 740) * 0.44, 148, st.w * 0.27);
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(rulerCx - rulerHalf - 10, rulerY);
     ctx.lineTo(rulerCx + rulerHalf + 10, rulerY);
     ctx.stroke();
 
-    const rollMarks = [-30, -15, 0, 15, 30];
-    ctx.font = '700 12.5px "Saira", monospace';
+    ctx.font = '600 11.5px "JetBrains Mono", "Noto Sans SC", monospace';
     ctx.textAlign = 'center';
-    for (const deg of rollMarks) {
+    ctx.textBaseline = 'bottom';
+    for (let i = 0; i < ROLL_MARKS.length; i++) {
+      const deg = ROLL_MARKS[i];
       const mx = rulerCx + (deg / 30) * rulerHalf;
-      ctx.strokeStyle = deg === 0 ? '#4ade80' : 'rgba(148, 163, 184, 0.45)';
+      ctx.strokeStyle = deg === 0 ? '#38BDF8' : 'rgba(255, 255, 255, 0.42)';
       ctx.beginPath();
       ctx.moveTo(mx, rulerY - 4);
       ctx.lineTo(mx, rulerY + 4);
       ctx.stroke();
-      ctx.fillStyle = deg === 0 ? '#86efac' : '#cbd5e1';
-      ctx.fillText(deg === 0 ? '0° NADIR' : `${deg > 0 ? '+' : ''}${deg}°`, mx, rulerY - 8);
+      ctx.fillStyle = deg === 0 ? '#38BDF8' : 'rgba(255, 255, 255, 0.56)';
+      ctx.fillText(deg === 0 ? '0° 星下点' : `${deg > 0 ? '+' : ''}${deg}°`, mx, rulerY - 7);
     }
 
-    // Live roll-angle pointer triangle tracking satellite roll angle along ruler
     const ptrX = clamp(
       rulerCx + (this.rollAngleDeg / 30) * rulerHalf,
       rulerCx - rulerHalf - 6,
@@ -2032,33 +2037,22 @@ class EarthObservationGame implements GameInstance {
     ctx.closePath();
     ctx.fill();
 
-    // Top-right orbital pass readout pill (clear of top-right HUD cards & bottom-left controls)
+    // Top-right orbital pass readout (zero rounded box)
     const latDeg = (36.4 - this.scrollY * 0.0018).toFixed(2);
     const orbitTag = `轨道 400 km · 星下点 ${latDeg}°N · 剩余 ${Math.ceil(this.timeLeft)}s`;
-    ctx.font = '700 13.5px "Saira", "Noto Sans SC", monospace';
-    const ow = ctx.measureText(orbitTag).width + 24;
-    ctx.fillStyle = 'rgba(6, 11, 18, 0.92)';
-    roundedRect(ctx, st.x + st.w - ow - 12, st.y + 8, ow, 26, 3);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.32)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.fillStyle = this.timeLeft < 18 ? '#fbbf24' : '#e2e8f0';
+    ctx.font = '700 12px "JetBrains Mono", "Noto Sans SC", monospace';
+    ctx.fillStyle = this.timeLeft < 18 ? '#FF3B30' : 'rgba(255, 255, 255, 0.85)';
     ctx.textAlign = 'right';
-    ctx.fillText(orbitTag, st.x + st.w - 24, st.y + 26);
+    ctx.textBaseline = 'top';
+    ctx.fillText(orbitTag, st.x + st.w - 16, st.y + 10);
 
-    // Bottom-right band capability micro-legend (keeps physical rules visible at a glance)
-    const legendText = 'Q 可见光(晴空)  ·  W 热红外(夜视)  ·  E 雷达SAR(穿云)';
-    const lw = ctx.measureText(legendText).width + 24;
-    ctx.fillStyle = 'rgba(6, 11, 18, 0.9)';
-    roundedRect(ctx, st.x + st.w - lw - 12, st.y + st.h - 34, lw, 26, 3);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.fillStyle = '#cbd5e1';
+    // Bottom-right band capability micro-legend
+    const legendText = 'Q 可见光(晴空) · W 热红外(夜视) · E 雷达SAR(穿云)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.font = '600 11.5px "JetBrains Mono", "Noto Sans SC", monospace';
     ctx.textAlign = 'right';
-    ctx.fillText(legendText, st.x + st.w - 24, st.y + st.h - 16);
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(legendText, st.x + st.w - 16, st.y + st.h - 10);
   }
 
   private drawPhysicsOverlay(
@@ -2068,33 +2062,32 @@ class EarthObservationGame implements GameInstance {
     vy: number
   ): void {
     const info = BAND_META[this.activeBand];
-    const px = st.x + 14;
-    const py = st.y + 44;
-    const pw = 376;
-    const ph = 136;
+    const px = st.x + 68;
+    const py = Math.max(st.y + 48, 208);
+    const pw = 372;
+    const ph = 132;
 
     ctx.save();
-    ctx.fillStyle = 'rgba(5, 11, 20, 0.94)';
-    roundedRect(ctx, px, py, pw, ph, 4);
-    ctx.fill();
-    ctx.strokeStyle = info.color;
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
+    ctx.fillStyle = 'rgba(9, 11, 14, 0.8)';
+    ctx.fillRect(px, py, pw, ph);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(px, py, pw, ph);
 
     ctx.fillStyle = info.color;
-    ctx.font = '700 15px "Saira", "Noto Sans SC", sans-serif';
+    ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
     ctx.textAlign = 'left';
-    ctx.fillText(`遥感物理模式 · ${info.name}`, px + 14, py + 26);
+    ctx.fillText(`遥感物理模式 // ${info.name}`, px + 14, py + 24);
 
-    ctx.fillStyle = '#e2e8f0';
-    ctx.font = '600 13.5px "Saira", "Noto Sans SC", monospace';
-    ctx.fillText(`波段谱窗: ${info.wavelength} ｜ 分辨率: ${info.resolution}`, px + 14, py + 52);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '500 12px "JetBrains Mono", "Noto Sans SC", monospace';
+    ctx.fillText(`波段谱窗: ${info.wavelength} ｜ 分辨率: ${info.resolution}`, px + 14, py + 49);
     ctx.fillText(
       `侧摆角: ${this.rollAngleDeg >= 0 ? '+' : ''}${this.rollAngleDeg.toFixed(1)}° ｜ 星下点速: 7.12 km/s`,
       px + 14,
-      py + 76
+      py + 72
     );
-    ctx.fillStyle = '#cbd5e1';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
     ctx.fillText(
       this.activeBand === 'sar'
         ? '原理: λ≈5.6cm 远大于云滴，瑞利透射穿云'
@@ -2102,14 +2095,13 @@ class EarthObservationGame implements GameInstance {
           ? '原理: 普朗克热辐射，夜间无光照直测火源'
           : '原理: 太阳反射成像，高清但受云夜阻挡',
       px + 14,
-      py + 100
+      py + 95
     );
-    ctx.fillText(`当前视场宽: ~${Math.round(st.swathW * 0.12)} km 刈幅`, px + 14, py + 123);
+    ctx.fillText(`当前视场宽: ~${Math.round(st.swathW * 0.12)} km 刈幅`, px + 14, py + 118);
 
-    // Draw swath center roll angle arc inside viewfinder
     const cx = vx + st.swathW * 0.5;
     const cy = vy + st.swathH * 0.5;
-    ctx.strokeStyle = 'rgba(74, 222, 128, 0.55)';
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.arc(cx, cy, 38, 0, Math.PI * 2);
@@ -2125,30 +2117,30 @@ class EarthObservationGame implements GameInstance {
     const alpha = clamp(banner.life / (banner.maxLife * 0.42), 0, 1);
     const border =
       banner.tone === 'nominal'
-        ? '#4ade80'
+        ? '#38BDF8'
         : banner.tone === 'caution'
-          ? '#f59e0b'
+          ? '#FFE600'
           : banner.tone === 'critical'
-            ? '#ef4444'
-            : '#38bdf8';
+            ? '#FF3B30'
+            : '#FFFFFF';
 
     ctx.save();
     ctx.globalAlpha = alpha;
-    ctx.font = '700 15px "Saira", "Noto Sans SC", sans-serif';
-    const w = Math.min(st.w - 40, ctx.measureText(banner.text).width + 36);
+    ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
+    const w = Math.min(st.w - 40, ctx.measureText(banner.text).width + 32);
     const x = st.x + (st.w - w) * 0.5;
     const y = st.y + 42;
 
-    ctx.fillStyle = 'rgba(6, 11, 18, 0.95)';
-    roundedRect(ctx, x, y, w, 34, 4);
-    ctx.fill();
+    ctx.fillStyle = 'rgba(9, 11, 14, 0.85)';
+    ctx.fillRect(x, y, w, 30);
     ctx.strokeStyle = border;
-    ctx.lineWidth = 1.3;
-    ctx.stroke();
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x, y, w, 30);
 
-    ctx.fillStyle = '#f1f5f9';
+    ctx.fillStyle = '#FFFFFF';
     ctx.textAlign = 'center';
-    ctx.fillText(banner.text, x + w * 0.5, y + 23);
+    ctx.textBaseline = 'middle';
+    ctx.fillText(banner.text, x + w * 0.5, y + 15);
     ctx.restore();
   }
 }

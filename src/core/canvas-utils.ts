@@ -342,16 +342,179 @@ export function drawVectorArrow(
   ctx.fill();
 
   if (label) {
-    ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
-    const tw = ctx.measureText(label).width;
-    ctx.fillStyle = 'rgba(4, 10, 22, 0.86)';
+    ctx.font = '700 12.5px "JetBrains Mono", "Noto Sans SC", monospace';
+    const tw = ctx.measureText(label).width + 6;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(x2 + 4, y2 - 11, tw + 12, 22, 4);
-    ctx.fill();
+    ctx.moveTo(x2 + 6, y2 + 4);
+    ctx.lineTo(x2 + 6 + tw, y2 + 4);
+    ctx.stroke();
     ctx.fillStyle = color;
-    ctx.fillText(label, x2 + 10, y2 + 4.5);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(label, x2 + 8, y2 + 1);
   }
   ctx.restore();
+}
+
+export const FUI_SAFE_MARGIN = 24;
+export const FUI_DASH_NONE: number[] = [];
+export const FUI_DASH_FINE: number[] = [4, 6];
+export const FUI_DASH_ISO_OUTER: number[] = [6, 4];
+export const FUI_DASH_ISO_INNER: number[] = [3, 3];
+export const FUI_DASH_PULSE: number[] = [8, 16];
+export const FUI_DASH_ALERT: number[] = [5, 5];
+
+/** Draws crisp 1px FUI corner locking brackets around a centered entity. */
+export function drawCornerBrackets(
+  ctx: CanvasRenderingContext2D,
+  hw: number,
+  hh: number,
+  len: number,
+  color: string,
+  lineWidth = 1
+): void {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = lineWidth;
+  ctx.beginPath();
+  ctx.moveTo(-hw, -hh + len);
+  ctx.lineTo(-hw, -hh);
+  ctx.lineTo(-hw + len, -hh);
+  ctx.moveTo(hw - len, -hh);
+  ctx.lineTo(hw, -hh);
+  ctx.lineTo(hw, -hh + len);
+  ctx.moveTo(hw, hh - len);
+  ctx.lineTo(hw, hh);
+  ctx.lineTo(hw - len, hh);
+  ctx.moveTo(-hw + len, hh);
+  ctx.lineTo(-hw, hh);
+  ctx.lineTo(-hw, hh - len);
+  ctx.stroke();
+}
+
+/** Draws a subtle radar perimeter ring with radial degree ticks around origin. */
+export function drawRadarTickRing(
+  ctx: CanvasRenderingContext2D,
+  radius: number,
+  ringColor: string,
+  tickColor: string,
+  ticks = 16
+): void {
+  ctx.strokeStyle = ringColor;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = tickColor;
+  ctx.beginPath();
+  for (let i = 0; i < ticks; i++) {
+    const a = (i / ticks) * Math.PI * 2;
+    const cos = Math.cos(a);
+    const sin = Math.sin(a);
+    const inner = i % 4 === 0 ? radius - 4 : radius - 2;
+    ctx.moveTo(cos * inner, sin * inner);
+    ctx.lineTo(cos * radius, sin * radius);
+  }
+  ctx.stroke();
+}
+
+/** Draws an FUI 45-degree elbow leader callout with horizontal baseline (zero dark box). */
+export function drawFuiLeader(
+  ctx: CanvasRenderingContext2D,
+  ax: number,
+  ay: number,
+  dx: number,
+  dy: number,
+  barLen: number,
+  lineColor: string,
+  title: string,
+  titleColor = '#FFFFFF',
+  font = '700 12px "JetBrains Mono", "Noto Sans SC", monospace',
+  subTitle?: string,
+  subColor = 'rgba(255, 255, 255, 0.5)',
+  subFont = '500 10.5px "JetBrains Mono", "Noto Sans SC", monospace'
+): void {
+  const ex = ax + dx;
+  const ey = ay + dy;
+  const flipLeft = dx < 0;
+  const endX = ex + (flipLeft ? -barLen : barLen);
+
+  ctx.strokeStyle = lineColor;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(ax, ay);
+  ctx.lineTo(ex, ey);
+  ctx.lineTo(endX, ey);
+  ctx.stroke();
+
+  ctx.fillStyle = lineColor;
+  ctx.fillRect(ax - 1.5, ay - 1.5, 3, 3);
+
+  const tx = ex + (flipLeft ? -3 : 3);
+  ctx.fillStyle = titleColor;
+  ctx.font = font;
+  ctx.textAlign = flipLeft ? 'right' : 'left';
+  ctx.textBaseline = 'bottom';
+  ctx.fillText(title, tx, ey - 3);
+
+  if (subTitle) {
+    ctx.fillStyle = subColor;
+    ctx.font = subFont;
+    ctx.textBaseline = 'top';
+    ctx.fillText(subTitle, tx, ey + 3);
+  }
+}
+
+/** Draws a zero-shadowBlur 3-layer additive signal beam with animated dash pulses. */
+export function drawFuiBeam3Layer(
+  ctx: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  haloColor: string,
+  coreColor: string,
+  pulseColor: string,
+  pulseSpeed: number,
+  elapsed: number,
+  haloWidth = 5.5,
+  coreWidth = 1.2,
+  pulseWidth = 2.2
+): void {
+  ctx.globalCompositeOperation = 'lighter';
+
+  ctx.strokeStyle = haloColor;
+  ctx.lineWidth = haloWidth;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+
+  ctx.strokeStyle = coreColor;
+  ctx.lineWidth = coreWidth;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+
+  if (pulseSpeed > 0) {
+    ctx.strokeStyle = pulseColor;
+    ctx.lineWidth = pulseWidth;
+    ctx.lineCap = 'round';
+    ctx.setLineDash(FUI_DASH_PULSE);
+    ctx.lineDashOffset = -elapsed * pulseSpeed;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    ctx.setLineDash(FUI_DASH_NONE);
+    ctx.lineDashOffset = 0;
+    ctx.lineCap = 'butt';
+  }
+
+  ctx.globalCompositeOperation = 'source-over';
 }
 
 /**
