@@ -11,10 +11,10 @@ import { attachArwesFrame } from './arwes-frames';
 import { GAME_ICONS, UI_ICONS } from './icons';
 
 const STATUS_BADGE: Record<MetricStatus, { icon: string; label: string }> = {
-  info: { icon: UI_ICONS.tele, label: 'TELE' },
-  nominal: { icon: UI_ICONS.check, label: 'OK' },
-  caution: { icon: UI_ICONS.warn, label: 'WARN' },
-  critical: { icon: UI_ICONS.crit, label: 'CRIT' },
+  info: { icon: UI_ICONS.tele, label: '遥测' },
+  nominal: { icon: UI_ICONS.check, label: '正常' },
+  caution: { icon: UI_ICONS.warn, label: '预警' },
+  critical: { icon: UI_ICONS.crit, label: '告警' },
 };
 
 interface CachedMetricDom {
@@ -95,7 +95,7 @@ export class GameHudShell implements HudController {
         <span class="hud-mission-module">${this.meta.moduleName}</span>
       </div>
     `;
-    this.frameCleanups.push(attachArwesFrame(missionBox, 'nefrex', { strokeWidth: 1.4, squareSize: 10 }));
+    this.frameCleanups.push(attachArwesFrame(missionBox, 'nefrex', { strokeWidth: 1, squareSize: 10 }));
 
     const levelBar = document.createElement('div');
     levelBar.className = 'hud-level-bar';

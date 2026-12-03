@@ -77,7 +77,7 @@ export function drawBackdropImage(
   ctx.globalAlpha = clamp(alpha, 0, 1);
   ctx.drawImage(img, dx, dy, dw, dh);
   if (darken > 0) {
-    ctx.fillStyle = `rgba(3, 7, 18, ${clamp(darken, 0, 0.92)})`;
+    ctx.fillStyle = `rgba(9, 11, 14, ${clamp(darken, 0, 0.92)})`;
     ctx.fillRect(0, 0, w, h);
   }
   ctx.restore();
@@ -119,7 +119,7 @@ export function drawBakedBackdrop(
   baked.width = cw;
   baked.height = ch;
   const bctx = baked.getContext('2d', { alpha: false })!;
-  bctx.fillStyle = '#030711';
+  bctx.fillStyle = '#090b0e';
   bctx.fillRect(0, 0, cw, ch);
 
   const imgRatio = img.naturalWidth / img.naturalHeight;
@@ -134,7 +134,7 @@ export function drawBakedBackdrop(
   bctx.drawImage(img, (cw - dw) * 0.5, (ch - dh) * 0.5, dw, dh);
 
   if (dk > 0) {
-    bctx.fillStyle = `rgba(3, 7, 18, ${(dk / 20).toFixed(2)})`;
+    bctx.fillStyle = `rgba(9, 11, 14, ${(dk / 20).toFixed(2)})`;
     bctx.fillRect(0, 0, cw, ch);
   }
   if (vk > 0) {
@@ -264,10 +264,67 @@ interface CtxPatternCache {
   mliProc?: CanvasPattern | null;
   titanium?: CanvasPattern | null;
   carbon?: CanvasPattern | null;
+  hatching?: Map<string, CanvasPattern | null>;
 }
 
 const patternCacheMap = new WeakMap<CanvasRenderingContext2D, CtxPatternCache>();
+const hatchingCanvasMap = new Map<string, HTMLCanvasElement>();
 const vignetteCacheMap = new Map<number, HTMLCanvasElement>();
+
+function buildHatchingCanvas(
+  strokeColor: string,
+  spacing: number,
+  lineWidth: number,
+  bgColor: string
+): HTMLCanvasElement {
+  const s = Math.max(8, Math.round(spacing));
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const g = c.getContext('2d')!;
+  if (bgColor && bgColor !== 'transparent') {
+    g.fillStyle = bgColor;
+    g.fillRect(0, 0, s, s);
+  }
+  g.strokeStyle = strokeColor;
+  g.lineWidth = lineWidth;
+  g.beginPath();
+  // Seamless 45-degree diagonal hatching across tile boundaries
+  g.moveTo(-s * 0.5, s * 0.5);
+  g.lineTo(s * 0.5, -s * 0.5);
+  g.moveTo(0, s);
+  g.lineTo(s, 0);
+  g.moveTo(s * 0.5, s * 1.5);
+  g.lineTo(s * 1.5, s * 0.5);
+  g.stroke();
+  return c;
+}
+
+/**
+ * Returns a cached 45-degree diagonal hatching CanvasPattern (zero per-frame allocations).
+ */
+export function getHatchingPattern(
+  ctx: CanvasRenderingContext2D,
+  strokeColor = 'rgba(255, 59, 48, 0.34)',
+  spacing = 10,
+  lineWidth = 1.2,
+  bgColor = 'rgba(255, 59, 48, 0.05)'
+): CanvasPattern | null {
+  const key = `${strokeColor}|${spacing}|${lineWidth}|${bgColor}`;
+  const bucket = getPatternBucket(ctx);
+  if (!bucket.hatching) bucket.hatching = new Map();
+  const cached = bucket.hatching.get(key);
+  if (cached !== undefined) return cached;
+
+  let tile = hatchingCanvasMap.get(key);
+  if (!tile) {
+    tile = buildHatchingCanvas(strokeColor, spacing, lineWidth, bgColor);
+    hatchingCanvasMap.set(key, tile);
+  }
+  const pat = ctx.createPattern(tile, 'repeat');
+  bucket.hatching.set(key, pat);
+  return pat;
+}
 
 function getPatternBucket(ctx: CanvasRenderingContext2D): CtxPatternCache {
   let bucket = patternCacheMap.get(ctx);
@@ -487,8 +544,8 @@ export function drawCinematicVignette(
     const st = key / 20;
     const vig = vctx.createRadialGradient(s * 0.5, s * 0.48, s * 0.28, s * 0.5, s * 0.5, s * 0.72);
     vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
-    vig.addColorStop(0.75, `rgba(2, 6, 16, ${(st * 0.45).toFixed(3)})`);
-    vig.addColorStop(1, `rgba(2, 5, 14, ${st.toFixed(3)})`);
+    vig.addColorStop(0.75, `rgba(9, 11, 14, ${(st * 0.45).toFixed(3)})`);
+    vig.addColorStop(1, `rgba(9, 11, 14, ${st.toFixed(3)})`);
     vctx.fillStyle = vig;
     vctx.fillRect(0, 0, s, s);
     vignetteCacheMap.set(key, vigCanvas);

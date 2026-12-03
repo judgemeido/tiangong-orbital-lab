@@ -123,10 +123,13 @@ export class StarfieldRenderer {
     h: number,
     _time: number,
     offsetX = 0,
-    offsetY = 0
+    offsetY = 0,
+    clearBg = true
   ): void {
-    ctx.fillStyle = '#030711';
-    ctx.fillRect(0, 0, w, h);
+    if (clearBg) {
+      ctx.fillStyle = '#090B0E';
+      ctx.fillRect(0, 0, w, h);
+    }
 
     for (let i = 0; i < this.stars.length; i++) {
       const st = this.stars[i];
