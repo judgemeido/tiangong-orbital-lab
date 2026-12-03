@@ -1575,8 +1575,8 @@ export const zeroGLabGame: GameModule = {
         ctx.lineTo(lx + 10, lp.y);
         ctx.stroke();
 
-        ctx.fillStyle = 'rgba(148, 163, 184, 0.56)';
-        ctx.font = '600 11.5px "Saira", "Noto Sans SC", sans-serif';
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.68)';
+        ctx.font = '600 14px "Saira", "Noto Sans SC", sans-serif';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         ctx.fillText(`${tr.alt} ${tr.name}`, lx + 14, lp.y);
@@ -1606,12 +1606,12 @@ export const zeroGLabGame: GameModule = {
           ctx.stroke();
         }
         ctx.fillStyle = aoTimer > 0 ? '#5eead4' : '#fde047';
-        ctx.font = '700 13px "Saira", "Noto Sans SC", sans-serif';
+        ctx.font = '700 15.5px "Saira", "Noto Sans SC", sans-serif';
         ctx.textAlign = 'right';
         ctx.fillText(
           aoTimer > 0 ? 'AO 变形镜已实时消除大气湍流' : '太阳耀斑大气湍流 · 按 Q 启动 AO 稳像',
           g.x + g.w - 14,
-          bandY - 24
+          bandY - 26
         );
         ctx.restore();
       }
@@ -1711,8 +1711,8 @@ export const zeroGLabGame: GameModule = {
         { pos: 0.19, txt: '132°E' },
         { pos: 0.38, txt: '148°E' },
       ];
-      ctx.fillStyle = 'rgba(148, 163, 184, 0.38)';
-      ctx.font = '600 11px "Saira", monospace';
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.5)';
+      ctx.font = '600 13.5px "Saira", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'top';
       for (const dg of degs) {
@@ -1779,10 +1779,10 @@ export const zeroGLabGame: GameModule = {
 
         // Weather Front Tag docked cleanly at UPPER rim (never overlaps airliners or ground cards below!)
         const tagTxt = physicsOverlay ? '雷暴带 · 光学衰减' : '雷暴云';
-        ctx.font = '700 11.5px "Saira", "Noto Sans SC", sans-serif';
-        const tw = ctx.measureText(tagTxt).width + 12;
-        const ty = -cr.ry * 0.92 - 11;
-        roundedRect(ctx, -tw * 0.5, ty - 9, tw, 18, 2);
+        ctx.font = '700 14px "Saira", "Noto Sans SC", sans-serif';
+        const tw = ctx.measureText(tagTxt).width + 16;
+        const ty = -cr.ry * 0.92 - 14;
+        roundedRect(ctx, -tw * 0.5, ty - 11.5, tw, 23, 2);
         ctx.fillStyle = 'rgba(13, 19, 29, 0.84)';
         ctx.fill();
         ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)';
@@ -1900,9 +1900,9 @@ export const zeroGLabGame: GameModule = {
             : blocked
             ? '云层阻断'
             : `${l.throughputGbps.toFixed(1)}G`;
-          ctx.font = '700 12px "Saira", "Noto Sans SC", sans-serif';
-          const tw = ctx.measureText(txt).width + 12;
-          roundedRect(ctx, mx - tw * 0.5, my - 10, tw, 20, 2);
+          ctx.font = '700 14.5px "Saira", "Noto Sans SC", sans-serif';
+          const tw = ctx.measureText(txt).width + 16;
+          roundedRect(ctx, mx - tw * 0.5, my - 12.5, tw, 25, 2);
           ctx.fillStyle = isHovered ? '#7f1d1d' : blocked ? '#451a03' : '#0f1622';
           ctx.fill();
           ctx.strokeStyle = isHovered ? '#ef4444' : blocked ? '#f59e0b' : 'rgba(45, 212, 191, 0.45)';
@@ -1967,9 +1967,9 @@ export const zeroGLabGame: GameModule = {
               : aoTimer > 0
               ? '晴空 AO 激光 20 Gbps'
               : '晴空激光 10 Gbps';
-            ctx.font = '700 12.5px "Saira", "Noto Sans SC", sans-serif';
-            const tw = ctx.measureText(hint).width + 14;
-            roundedRect(ctx, mx - tw * 0.5, my - 11, tw, 22, 2);
+            ctx.font = '700 15px "Saira", "Noto Sans SC", sans-serif';
+            const tw = ctx.measureText(hint).width + 18;
+            roundedRect(ctx, mx - tw * 0.5, my - 13.5, tw, 27, 2);
             ctx.fillStyle = '#0d131d';
             ctx.fill();
             ctx.strokeStyle = invalid ? '#ef4444' : occluded && !rfMode ? '#f59e0b' : '#2dd4bf';
@@ -2088,18 +2088,18 @@ export const zeroGLabGame: GameModule = {
 
           // Clean high-contrast nameplate pill above station
           const titleTxt = `天宫主站 · 端口 ${usedPorts}/${n.maxPorts}`;
-          ctx.font = '800 13.5px "Saira", "Noto Sans SC", sans-serif';
-          const tw = ctx.measureText(titleTxt).width + 18;
-          roundedRect(ctx, -tw * 0.5, -44, tw, 22, 2);
-          ctx.fillStyle = 'rgba(10, 16, 26, 0.92)';
+          ctx.font = '800 16px "Saira", "Noto Sans SC", sans-serif';
+          const tw = ctx.measureText(titleTxt).width + 22;
+          roundedRect(ctx, -tw * 0.5, -50, tw, 28, 2);
+          ctx.fillStyle = 'rgba(10, 16, 26, 0.94)';
           ctx.fill();
-          ctx.strokeStyle = aoTimer > 0 ? '#5eead4' : 'rgba(45, 212, 191, 0.45)';
+          ctx.strokeStyle = aoTimer > 0 ? '#5eead4' : 'rgba(45, 212, 191, 0.48)';
           ctx.lineWidth = 1;
           ctx.stroke();
           ctx.fillStyle = '#f8fafc';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText(titleTxt, 0, -33);
+          ctx.fillText(titleTxt, 0, -36);
         } else if (n.kind === 'relay') {
           // ---- Detailed LEO Optical Relay Satellite + Subtle Orbital Motion Trail ----
           const dir = (n.orbitSpeed ?? 0) >= 0 ? -1 : 1;
@@ -2162,10 +2162,10 @@ export const zeroGLabGame: GameModule = {
 
           // Clean Label above satellite
           ctx.fillStyle = '#e2e8f0';
-          ctx.font = '700 12.5px "Saira", "Noto Sans SC", sans-serif';
+          ctx.font = '700 15px "Saira", "Noto Sans SC", sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'bottom';
-          ctx.fillText(n.label, 0, -13);
+          ctx.fillText(n.label, 0, -14);
         } else {
           // ---- Ground / Aviation / Maritime User Terminal ----
           const d = n.demand;
@@ -2256,9 +2256,9 @@ export const zeroGLabGame: GameModule = {
           }
 
           // Terminal Nameplate & Active Demand Card directly below Earth rim
-          const cardW = d ? 148 : 108;
-          const cardH = d ? 62 : 28;
-          const cardY = 20;
+          const cardW = d ? 178 : 126;
+          const cardH = d ? 70 : 32;
+          const cardY = 19;
 
           roundedRect(ctx, -cardW * 0.5, cardY, cardW, cardH, 3);
           ctx.fillStyle = 'rgba(13, 19, 29, 0.94)';
@@ -2272,20 +2272,20 @@ export const zeroGLabGame: GameModule = {
           ctx.stroke();
 
           ctx.fillStyle = '#f8fafc';
-          ctx.font = '700 13px "Saira", "Noto Sans SC", sans-serif';
+          ctx.font = '700 15px "Saira", "Noto Sans SC", sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'top';
           ctx.fillText(n.label, 0, cardY + 6);
 
           if (d) {
             ctx.fillStyle = '#99f6e4';
-            ctx.font = '600 12px "Noto Sans SC", sans-serif';
-            ctx.fillText(`${d.title} · ${d.doneGb.toFixed(1)}/${d.totalGb}G`, 0, cardY + 24);
+            ctx.font = '600 13.5px "Noto Sans SC", sans-serif';
+            ctx.fillText(`${d.title} · ${d.doneGb.toFixed(1)}/${d.totalGb}G`, 0, cardY + 27);
 
             // Data transfer progress bar
             const bx = -cardW * 0.5 + 10;
             const bw = cardW - 20;
-            const by = cardY + 44;
+            const by = cardY + 50;
             ctx.fillStyle = '#070b11';
             ctx.fillRect(bx, by, bw, 6);
             ctx.fillStyle = '#2dd4bf';
@@ -2307,12 +2307,12 @@ export const zeroGLabGame: GameModule = {
       ctx.save();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.font = '700 13.5px "Saira", "Noto Sans SC", sans-serif';
+      ctx.font = '700 16px "Saira", "Noto Sans SC", sans-serif';
       for (const tg of tags) {
         const a = clamp(tg.life / (tg.maxLife * 0.45), 0, 1);
         ctx.globalAlpha = a;
-        const tw = ctx.measureText(tg.text).width + 20;
-        roundedRect(ctx, tg.x - tw * 0.5, tg.y - 13, tw, 26, 2);
+        const tw = ctx.measureText(tg.text).width + 24;
+        roundedRect(ctx, tg.x - tw * 0.5, tg.y - 16, tw, 32, 2);
         ctx.fillStyle = 'rgba(9, 14, 23, 0.92)';
         ctx.fill();
         ctx.strokeStyle = tg.color;

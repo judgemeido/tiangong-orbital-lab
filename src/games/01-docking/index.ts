@@ -1048,8 +1048,8 @@ export const dockingGame: GameModule = {
       ctx.setLineDash([]);
 
       // Distance range markers (every 5 meters = 125px)
-      ctx.font = '600 10px "JetBrains Mono", monospace';
-      ctx.fillStyle = eclipse ? 'rgba(148, 163, 184, 0.45)' : 'rgba(148, 185, 235, 0.55)';
+      ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
+      ctx.fillStyle = eclipse ? 'rgba(148, 163, 184, 0.55)' : 'rgba(148, 185, 235, 0.72)';
       ctx.textAlign = 'center';
       for (let m = 2; m <= 14; m += 3) {
         const rx = -(m / PX_TO_METERS);
@@ -1061,7 +1061,7 @@ export const dockingGame: GameModule = {
         ctx.moveTo(rx, MAX_CAPTURE_OFFSET_Y - 3);
         ctx.lineTo(rx, MAX_CAPTURE_OFFSET_Y + 5);
         ctx.stroke();
-        ctx.fillText(`${m}m`, rx, MAX_CAPTURE_OFFSET_Y + 16);
+        ctx.fillText(`${m}m`, rx, MAX_CAPTURE_OFFSET_Y + 20);
       }
 
       // Physics overlay: ±7° approach acceptance cone
@@ -1206,10 +1206,10 @@ export const dockingGame: GameModule = {
       // Notice: keep unused import silent when sprite active
       void isModelSpriteLoaded;
       // Label
-      ctx.font = '700 10.5px "JetBrains Mono", monospace';
-      ctx.fillStyle = eclipse ? 'rgba(186, 210, 238, 0.72)' : 'rgba(226, 240, 255, 0.88)';
+      ctx.font = '700 14px "JetBrains Mono", monospace';
+      ctx.fillStyle = eclipse ? 'rgba(186, 210, 238, 0.78)' : 'rgba(226, 240, 255, 0.92)';
       ctx.textAlign = 'left';
-      ctx.fillText('TIANHE-01', 124, 56);
+      ctx.fillText('TIANHE-01', 120, 62);
 
       ctx.restore();
     };
@@ -1443,13 +1443,13 @@ export const dockingGame: GameModule = {
       ctx.fill();
 
       // Compact title pill & readiness badge
-      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
       ctx.textAlign = 'center';
       ctx.fillStyle = readyToLock ? '#4ade80' : '#7dd3fc';
       ctx.fillText(
         readyToLock ? 'COAS · LOCK READY ✓' : `COAS 瞄准靶 · ${relSpeedMs.toFixed(2)}m/s`,
         0,
-        r + 18
+        r + 22
       );
 
       ctx.restore();
@@ -1495,8 +1495,8 @@ export const dockingGame: GameModule = {
         ctx.beginPath();
         ctx.arc(ax, ay, 3.2, 0, Math.PI * 2);
         ctx.fill();
-        ctx.font = '600 10.5px "JetBrains Mono", monospace';
-        ctx.fillText(`ω=${(omega * 57.3).toFixed(1)}°/s`, ax + 7, ay + 3);
+        ctx.font = '700 13.5px "JetBrains Mono", monospace';
+        ctx.fillText(`ω=${(omega * 57.3).toFixed(1)}°/s`, ax + 8, ay + 4);
         ctx.restore();
       }
     };
@@ -1592,10 +1592,10 @@ export const dockingGame: GameModule = {
       // 8. Soft-capture rigid latch banner on Canvas during animation
       if (phase === 'capturing') {
         ctx.save();
-        ctx.font = '800 16px "JetBrains Mono", "Noto Sans SC", sans-serif';
+        ctx.font = '800 19px "JetBrains Mono", "Noto Sans SC", sans-serif';
         ctx.textAlign = 'center';
         ctx.fillStyle = '#4ade80';
-        ctx.fillText('✓ 捕获锁钩正在刚性拉紧 · HARD DOCK LOCKING...', width * 0.5, layout.safeTop + 26);
+        ctx.fillText('✓ 捕获锁钩正在刚性拉紧 · HARD DOCK LOCKING...', width * 0.5, layout.safeTop + 28);
         ctx.restore();
       }
 

@@ -455,7 +455,6 @@ export const debrisGame: GameModule = {
       const chip = document.createElement('div');
       chip.className = 'deck-slider-group mono-num';
       chip.style.fontWeight = '700';
-      chip.style.fontSize = '12px';
 
       deck.append(upBtn, circBtn, downBtn, chip);
       upBtnEl = upBtn;
@@ -1066,7 +1065,7 @@ export const debrisGame: GameModule = {
 
       // Horizontal Altitude Grid Lines & Labels (380..425 km)
       const gridAlts = [380, 390, 400, 410, 420, 425];
-      sctx.font = '700 10.5px "JetBrains Mono", monospace';
+      sctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
       sctx.textAlign = 'left';
       for (const ga of gridAlts) {
         const gy = altToYStatic(ga);
@@ -1088,14 +1087,14 @@ export const debrisGame: GameModule = {
         sctx.lineTo(rRight, gy);
         sctx.stroke();
 
-        sctx.fillStyle = isFloor ? '#fca5a5' : isNom ? '#7dd3fc' : '#708db0';
+        sctx.fillStyle = isFloor ? '#fca5a5' : isNom ? '#7dd3fc' : '#8aa5c7';
         const tag = isFloor ? '380 km 大气坠毁红线' : isNom ? '400 km 标准轨高' : `${ga} km`;
-        sctx.fillText(tag, rLeft + 10, isCeil ? gy + 12 : gy - 4);
+        sctx.fillText(tag, rLeft + 10, isCeil ? gy + 15 : gy - 5);
       }
       sctx.setLineDash([]);
 
       // Vertical Time-to-Conjunction Grid Lines & Labels (T-0 .. T-10s)
-      sctx.font = '600 10px "JetBrains Mono", monospace';
+      sctx.font = '700 13px "JetBrains Mono", "Noto Sans SC", monospace';
       for (let ts = 0; ts <= 10; ts += 2) {
         const tx = timeToXStatic(ts);
         sctx.strokeStyle = ts === 0 ? 'rgba(56, 189, 248, 0.34)' : 'rgba(148, 185, 235, 0.09)';
@@ -1105,9 +1104,9 @@ export const debrisGame: GameModule = {
         sctx.lineTo(tx, rBot);
         sctx.stroke();
 
-        sctx.fillStyle = ts === 0 ? '#7dd3fc' : '#64748b';
+        sctx.fillStyle = ts === 0 ? '#7dd3fc' : '#8aa5c7';
         sctx.textAlign = ts === 10 ? 'right' : 'center';
-        sctx.fillText(ts === 0 ? '空间站位置 (T-0)' : `T-${ts}s`, ts === 10 ? tx - 4 : tx, rTop + 14);
+        sctx.fillText(ts === 0 ? '空间站位置 (T-0)' : `T-${ts}s`, ts === 10 ? tx - 6 : tx, rTop + 17);
       }
       sctx.restore();
       return radarCacheCanvas;
@@ -1311,18 +1310,18 @@ export const debrisGame: GameModule = {
         ctx.closePath();
         ctx.fill();
 
-        ctx.fillStyle = 'rgba(127, 29, 29, 0.9)';
+        ctx.fillStyle = 'rgba(127, 29, 29, 0.92)';
         const msg = predictedImpactPoint.label;
-        ctx.font = '700 10.5px "Noto Sans SC", system-ui, sans-serif';
-        const mw = ctx.measureText(msg).width + 12;
-        roundRectPath(ctx, predictedImpactPoint.x - mw * 0.5, predictedImpactPoint.y - 30, mw, 18, 4);
+        ctx.font = '700 13.5px "Noto Sans SC", system-ui, sans-serif';
+        const mw = ctx.measureText(msg).width + 18;
+        roundRectPath(ctx, predictedImpactPoint.x - mw * 0.5, predictedImpactPoint.y - 36, mw, 24, 4);
         ctx.fill();
         ctx.strokeStyle = 'rgba(252, 165, 165, 0.65)';
         ctx.lineWidth = 1;
         ctx.stroke();
         ctx.fillStyle = '#fecaca';
         ctx.textAlign = 'center';
-        ctx.fillText(msg, predictedImpactPoint.x, predictedImpactPoint.y - 17.5);
+        ctx.fillText(msg, predictedImpactPoint.x, predictedImpactPoint.y - 19.5);
       }
       ctx.restore();
 
@@ -1408,16 +1407,16 @@ export const debrisGame: GameModule = {
         // Live Conjunction Countdown & Velocity Label
         if (tRem > -0.2) {
           ctx.fillStyle = '#fecdd3';
-          ctx.font = '700 10.5px "JetBrains Mono", monospace';
+          ctx.font = '700 13.5px "JetBrains Mono", monospace';
           ctx.textAlign = 'center';
           ctx.fillText(
             `T-${Math.max(0, tRem).toFixed(1)}s · ${d.relSpeed.toFixed(1)} km/s`,
             dx,
-            dy - rh * 0.5 - 6
+            dy - rh * 0.5 - 8
           );
           ctx.fillStyle = '#fde68a';
-          ctx.font = '600 9.5px "JetBrains Mono", monospace';
-          ctx.fillText(`${d.alt.toFixed(0)} km`, dx, dy + rh * 0.5 + 12);
+          ctx.font = '700 12.5px "JetBrains Mono", monospace';
+          ctx.fillText(`${d.alt.toFixed(0)} km`, dx, dy + rh * 0.5 + 15);
         }
 
         ctx.restore();
@@ -1429,20 +1428,18 @@ export const debrisGame: GameModule = {
 
       // Station live altitude tag
       ctx.save();
-      ctx.fillStyle = 'rgba(7, 17, 34, 0.86)';
-      roundRectPath(ctx, stX - 78, stY - 36, 108, 20, 5);
+      const altTxt = `${alt.toFixed(1)}km (${vz >= 0 ? '+' : ''}${vz.toFixed(1)})`;
+      ctx.font = '700 13.5px "JetBrains Mono", monospace';
+      const altW = Math.max(136, ctx.measureText(altTxt).width + 18);
+      ctx.fillStyle = 'rgba(7, 17, 34, 0.9)';
+      roundRectPath(ctx, stX - altW * 0.5 - 12, stY - 42, altW, 25, 5);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.5)';
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
       ctx.lineWidth = 1;
       ctx.stroke();
       ctx.fillStyle = '#e0f2fe';
-      ctx.font = '700 10.5px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
-      ctx.fillText(
-        `${alt.toFixed(1)}km (${vz >= 0 ? '+' : ''}${vz.toFixed(1)})`,
-        stX - 24,
-        stY - 22.5
-      );
+      ctx.fillText(altTxt, stX - 12, stY - 25);
       ctx.restore();
 
       // --- Physics Overlay (`V`) ---
@@ -1476,16 +1473,18 @@ export const debrisGame: GameModule = {
         // Hohmann transfer formula badge near prediction curve
         const midPt = predPoints[Math.min(predPoints.length - 1, 36)];
         if (midPt) {
-          ctx.fillStyle = 'rgba(4, 11, 24, 0.88)';
-          roundRectPath(ctx, midPt.x - 86, midPt.y - 34, 172, 22, 5);
+          const hTxt = '霍曼变轨 Δv ≈ (v/4)·(Δr/r)';
+          ctx.font = '700 13px "JetBrains Mono", "Noto Sans SC", monospace';
+          const hw = ctx.measureText(hTxt).width + 20;
+          ctx.fillStyle = 'rgba(4, 11, 24, 0.9)';
+          roundRectPath(ctx, midPt.x - hw * 0.5, midPt.y - 38, hw, 26, 5);
           ctx.fill();
           ctx.strokeStyle = 'rgba(74, 222, 128, 0.55)';
           ctx.lineWidth = 1;
           ctx.stroke();
           ctx.fillStyle = '#86efac';
-          ctx.font = '600 10px "JetBrains Mono", monospace';
           ctx.textAlign = 'center';
-          ctx.fillText('霍曼变轨 Δv ≈ (v/4)·(Δr/r)', midPt.x, midPt.y - 19.5);
+          ctx.fillText(hTxt, midPt.x, midPt.y - 20.5);
         }
 
         // Nearest debris Kinetic Energy Ek = ½mv² & Miss Distance Δh readout
@@ -1494,12 +1493,16 @@ export const debrisGame: GameModule = {
           const ekMj =
             (0.5 * (nearest.massGrams / 1000) * Math.pow(nearest.relSpeed * 1000, 2)) / 1e6;
           const dh = Math.abs(alt - nearest.alt);
-          const cardW = 248;
-          const cardH = 54;
+          const line1 = `最近目标 ${nearest.label} (${nearest.massGrams}g @ ${nearest.relSpeed.toFixed(1)} km/s)`;
+          const line2 = `Ek = ½mv² = ${ekMj >= 1 ? `${ekMj.toFixed(2)} MJ` : `${(ekMj * 1000).toFixed(0)} kJ`}`;
+          const line3 = `当前错开 Δh = ${dh.toFixed(1)} km`;
+          ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
+          const cardW = Math.max(308, ctx.measureText(line1).width + 24);
+          const cardH = 74;
           const cxCard = rRight - cardW - 14;
-          const cyCard = rTop + 22;
+          const cyCard = rTop + 26;
 
-          ctx.fillStyle = 'rgba(6, 13, 28, 0.9)';
+          ctx.fillStyle = 'rgba(6, 13, 28, 0.92)';
           roundRectPath(ctx, cxCard, cyCard, cardW, cardH, 8);
           ctx.fill();
           ctx.strokeStyle = dh < nearest.redHalfAlt ? '#ef4444' : 'rgba(244, 63, 94, 0.55)';
@@ -1507,21 +1510,12 @@ export const debrisGame: GameModule = {
           ctx.stroke();
 
           ctx.fillStyle = '#fda4af';
-          ctx.font = '700 10.5px "JetBrains Mono", monospace';
           ctx.textAlign = 'left';
-          ctx.fillText(
-            `最近目标 ${nearest.label} (${nearest.massGrams}g @ ${nearest.relSpeed.toFixed(1)} km/s)`,
-            cxCard + 10,
-            cyCard + 17
-          );
+          ctx.fillText(line1, cxCard + 12, cyCard + 21);
           ctx.fillStyle = '#fde68a';
-          ctx.fillText(
-            `Ek = ½mv² = ${ekMj >= 1 ? `${ekMj.toFixed(2)} MJ` : `${(ekMj * 1000).toFixed(0)} kJ`}`,
-            cxCard + 10,
-            cyCard + 33
-          );
+          ctx.fillText(line2, cxCard + 12, cyCard + 43);
           ctx.fillStyle = dh >= nearest.yellowHalfAlt ? '#86efac' : dh >= nearest.redHalfAlt ? '#fbbf24' : '#fca5a5';
-          ctx.fillText(`当前错开 Δh = ${dh.toFixed(1)} km`, cxCard + 10, cyCard + 47);
+          ctx.fillText(line3, cxCard + 12, cyCard + 64);
 
           // Dashed miss-distance vertical bracket if close
           const nx = timeToX(Math.max(0, nearest.tArrival - elapsed));
@@ -1540,38 +1534,39 @@ export const debrisGame: GameModule = {
       // Solar Storm Active Banner inside top center of Radar
       if (currentStormLabel) {
         ctx.save();
-        const bw = 320;
+        const stormTxt = `太阳风暴 · ${currentStormLabel}`;
+        ctx.font = '700 14.5px "Noto Sans SC", system-ui, sans-serif';
+        const bw = Math.max(340, ctx.measureText(stormTxt).width + 36);
         const bx = (rLeft + rRight) * 0.5 - bw * 0.5;
-        const by = rTop + 22;
-        ctx.fillStyle = `rgba(154, 52, 18, ${0.82 + 0.14 * Math.sin(animTime * 8)})`;
-        roundRectPath(ctx, bx, by, bw, 24, 6);
+        const by = rTop + 26;
+        ctx.fillStyle = `rgba(154, 52, 18, ${0.84 + 0.14 * Math.sin(animTime * 8)})`;
+        roundRectPath(ctx, bx, by, bw, 30, 6);
         ctx.fill();
         ctx.strokeStyle = '#fb923c';
         ctx.lineWidth = 1.3;
         ctx.stroke();
         ctx.fillStyle = '#ffedd5';
-        ctx.font = '700 11.5px "Noto Sans SC", system-ui, sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(`太阳风暴 · ${currentStormLabel}`, (rLeft + rRight) * 0.5, by + 16);
+        ctx.fillText(stormTxt, (rLeft + rRight) * 0.5, by + 20);
         ctx.restore();
       }
 
       // Clean-pass / Close-call floating status banner
       if (statusBanner) {
         ctx.save();
-        const bw = 270;
+        ctx.font = '700 14.5px "JetBrains Mono", "Noto Sans SC", monospace';
+        const bw = Math.max(290, ctx.measureText(statusBanner.text).width + 32);
         const bx = (rLeft + rRight) * 0.5 - bw * 0.5;
-        const by = rBot - 36;
-        ctx.fillStyle = 'rgba(7, 15, 29, 0.9)';
-        roundRectPath(ctx, bx, by, bw, 24, 6);
+        const by = rBot - 42;
+        ctx.fillStyle = 'rgba(7, 15, 29, 0.92)';
+        roundRectPath(ctx, bx, by, bw, 30, 6);
         ctx.fill();
         ctx.strokeStyle = statusBanner.color;
         ctx.lineWidth = 1.2;
         ctx.stroke();
         ctx.fillStyle = statusBanner.color;
-        ctx.font = '700 11.5px "JetBrains Mono", monospace';
         ctx.textAlign = 'center';
-        ctx.fillText(statusBanner.text, (rLeft + rRight) * 0.5, by + 16);
+        ctx.fillText(statusBanner.text, (rLeft + rRight) * 0.5, by + 20);
         ctx.restore();
       }
 

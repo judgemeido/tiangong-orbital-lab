@@ -1276,13 +1276,13 @@ export const evaGame: GameModule = {
       ctx.setLineDash([]);
 
       // Zone headers
-      ctx.font = '700 11.5px "JetBrains Mono", monospace';
+      ctx.font = '700 15px "JetBrains Mono", "Noto Sans SC", monospace';
       ctx.textAlign = 'right';
       ctx.fillStyle = '#fde047';
-      ctx.fillText('◈ 阳照区 +120°C', terminatorX - 12, -152);
+      ctx.fillText('◈ 阳照区 +120°C', terminatorX - 14, -152);
       ctx.textAlign = 'left';
       ctx.fillStyle = '#7dd3fc';
-      ctx.fillText('◐ 阴影区 -100°C', terminatorX + 12, -152);
+      ctx.fillText('◐ 阴影区 -100°C', terminatorX + 14, -152);
       ctx.restore();
     };
 
@@ -1394,10 +1394,10 @@ export const evaGame: GameModule = {
       ctx.arc(ax + 21, ay, 2.2, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
       ctx.fillStyle = allRepaired ? '#4ade80' : '#7dd3fc';
       ctx.textAlign = 'center';
-      ctx.fillText(allRepaired ? '✓ 返航气闸舱门' : '气闸舱门', ax, ay - 17);
+      ctx.fillText(allRepaired ? '✓ 返航气闸舱门' : '气闸舱门', ax, ay - 20);
 
       ctx.restore();
     };
@@ -1504,10 +1504,10 @@ export const evaGame: GameModule = {
           ctx.arc(a.x, a.y, 14 + p * 6, 0, Math.PI * 2);
           ctx.stroke();
 
-          ctx.font = '700 10px "JetBrains Mono", monospace';
+          ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
           ctx.fillStyle = '#7dd3fc';
           ctx.textAlign = 'center';
-          ctx.fillText(`[C] 转挂 ${a.id}`, a.x, a.y - 21);
+          ctx.fillText(`[C] 转挂 ${a.id}`, a.x, a.y - 24);
         }
 
         ctx.fillStyle = isActive ? '#16a34a' : isCand ? '#0284c7' : '#334155';
@@ -1524,10 +1524,10 @@ export const evaGame: GameModule = {
         ctx.fill();
 
         if (!isCand) {
-          ctx.font = '700 9.5px "JetBrains Mono", monospace';
+          ctx.font = '700 13px "JetBrains Mono", monospace';
           ctx.fillStyle = isActive ? '#86efac' : '#cbd5e1';
           ctx.textAlign = 'center';
-          ctx.fillText(a.id, a.x, a.y + (a.y < 0 ? -13 : 19));
+          ctx.fillText(a.id, a.x, a.y + (a.y < 0 ? -15 : 22));
         }
       }
 
@@ -1659,10 +1659,10 @@ export const evaGame: GameModule = {
         }
 
         // Label
-        ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        ctx.font = '700 14px "JetBrains Mono", "Noto Sans SC", monospace';
         ctx.textAlign = 'center';
         ctx.fillStyle = n.repaired ? '#86efac' : isNear ? '#7dd3fc' : '#fde68a';
-        const labelY = n.y < 0 ? n.y - 26 : n.y + 34;
+        const labelY = n.y < 0 ? n.y - 29 : n.y + 38;
         ctx.fillText(
           n.repaired ? `✓ ${n.label}` : isNear ? `[长按 Space] ${n.label}` : `△ ${n.label}`,
           n.x,

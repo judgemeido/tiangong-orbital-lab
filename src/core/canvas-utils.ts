@@ -339,14 +339,14 @@ export function drawVectorArrow(
   ctx.fill();
 
   if (label) {
-    ctx.font = '700 10.5px "JetBrains Mono", monospace';
+    ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
     const tw = ctx.measureText(label).width;
-    ctx.fillStyle = 'rgba(4, 10, 22, 0.82)';
+    ctx.fillStyle = 'rgba(4, 10, 22, 0.86)';
     ctx.beginPath();
-    ctx.roundRect(x2 + 4, y2 - 8, tw + 8, 16, 3);
+    ctx.roundRect(x2 + 4, y2 - 11, tw + 12, 22, 4);
     ctx.fill();
     ctx.fillStyle = color;
-    ctx.fillText(label, x2 + 8, y2 + 3.5);
+    ctx.fillText(label, x2 + 10, y2 + 4.5);
   }
   ctx.restore();
 }

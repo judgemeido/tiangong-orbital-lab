@@ -656,10 +656,10 @@ export const solarGame: GameModule = {
       const miniY = clamp(centerY - 12, miniMinY, Math.max(miniMinY, safeBottom - 82));
 
       // Right Power Bus Panel (safely below top-right telemetry and above bottom-right toasts)
-      const busW = clamp(width * 0.165, 146, 196);
+      const busW = clamp(width * 0.19, 198, 248);
       const busX = width - busW - 18;
-      const busMinY = compact ? 132 : 174;
-      const busTopY = clamp(centerY - (compact ? 98 : 118), busMinY, Math.max(busMinY, safeBottom - (compact ? 225 : 265)));
+      const busMinY = compact ? 138 : 182;
+      const busTopY = clamp(centerY - (compact ? 112 : 134), busMinY, Math.max(busMinY, safeBottom - (compact ? 255 : 295)));
 
       return { safeTop, safeBottom, centerY, stationX, stationY, wingHalfSpan, miniX, miniY, miniR, busX, busTopY, busW };
     };
@@ -1195,21 +1195,21 @@ export const solarGame: GameModule = {
 
       ctx.save();
       // Glass card backdrop
-      const boxW = r * 2 + 34;
-      const boxH = r * 2 + 56;
-      ctx.fillStyle = 'rgba(8, 18, 35, 0.84)';
+      const boxW = Math.max(r * 2 + 64, 178);
+      const boxH = r * 2 + 68;
+      ctx.fillStyle = 'rgba(8, 18, 35, 0.86)';
       ctx.beginPath();
-      ctx.roundRect(cx - boxW / 2, cy - r - 24, boxW, boxH, 10);
+      ctx.roundRect(cx - boxW / 2, cy - r - 30, boxW, boxH, 10);
       ctx.fill();
       ctx.strokeStyle = isSunlit ? 'rgba(245, 158, 11, 0.42)' : 'rgba(56, 189, 248, 0.55)';
       ctx.lineWidth = 1.2;
       ctx.stroke();
 
       // Header text
-      ctx.font = '700 10px "JetBrains Mono", "Noto Sans SC", sans-serif';
+      ctx.font = '700 13px "JetBrains Mono", "Noto Sans SC", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#94a3b8';
-      ctx.fillText('90MIN 轨道昼夜相位', cx, cy - r - 10);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillText('90MIN 轨道昼夜相位', cx, cy - r - 12);
 
       // Incoming sunlight arrows on left edge
       ctx.strokeStyle = 'rgba(253, 224, 71, 0.65)';
@@ -1275,12 +1275,12 @@ export const solarGame: GameModule = {
       ctx.stroke();
 
       // Live countdown label
-      ctx.font = '700 11px "JetBrains Mono", "Noto Sans SC", sans-serif';
+      ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", sans-serif';
       ctx.fillStyle = isSunlit ? '#fde68a' : '#7dd3fc';
       ctx.fillText(
         isSunlit ? `阳照 · 距地影 ${phaseTimeRemain.toFixed(1)}s` : `地影 · 距日出 ${phaseTimeRemain.toFixed(1)}s`,
         cx,
-        cy + r + 18
+        cy + r + 23
       );
       ctx.restore();
     };
@@ -1332,11 +1332,11 @@ export const solarGame: GameModule = {
         ctx.stroke();
 
         // Shadow badge
-        const lx = Math.cos(shCenterRad) * (dialR + 18);
-        const ly = Math.sin(shCenterRad) * (dialR + 18);
-        ctx.font = '700 10px "Noto Sans SC", monospace';
+        const lx = Math.cos(shCenterRad) * (dialR + 22);
+        const ly = Math.sin(shCenterRad) * (dialR + 22);
+        ctx.font = '700 13px "Noto Sans SC", monospace';
         ctx.textAlign = 'center';
-        ctx.fillStyle = shadowOccluded ? '#fca5a5' : '#94a3b8';
+        ctx.fillStyle = shadowOccluded ? '#fca5a5' : '#cbd5e1';
         ctx.fillText('舱体阴影区', lx, ly);
       }
 
@@ -1466,10 +1466,10 @@ export const solarGame: GameModule = {
       }
 
       // Central generator power badge
-      ctx.font = '700 9.5px "JetBrains Mono", monospace';
+      ctx.font = '700 12px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.fillStyle = '#fef3c7';
-      ctx.fillText(`${Math.round(currentGenKw)}kW`, 0, 3.2);
+      ctx.fillText(`${Math.round(currentGenKw)}kW`, 0, 4.2);
 
       ctx.restore();
 
@@ -1484,9 +1484,19 @@ export const solarGame: GameModule = {
 
         if (isSunlit) {
           const sRad = ((sunDeg - 90) * Math.PI) / 180;
-          const sxEnd = cx + Math.cos(sRad) * (vecLen + 14);
-          const syEnd = cy + Math.sin(sRad) * (vecLen + 14);
-          drawVectorArrow(ctx, sxEnd, syEnd, cx + Math.cos(sRad) * 20, cy + Math.sin(sRad) * 20, '#fbbf24', '阳光 S', 2.2);
+          const sxEnd = cx + Math.cos(sRad) * (vecLen + 18);
+          const syEnd = cy + Math.sin(sRad) * (vecLen + 18);
+          drawVectorArrow(ctx, sxEnd, syEnd, cx + Math.cos(sRad) * 28, cy + Math.sin(sRad) * 28, '#fbbf24', undefined, 2.2);
+          ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
+          const sTag = '阳光 S';
+          const sTw = ctx.measureText(sTag).width + 12;
+          ctx.fillStyle = 'rgba(4, 10, 22, 0.88)';
+          ctx.beginPath();
+          ctx.roundRect(sxEnd - sTw * 0.5, syEnd - 24, sTw, 22, 4);
+          ctx.fill();
+          ctx.fillStyle = '#fbbf24';
+          ctx.textAlign = 'center';
+          ctx.fillText(sTag, sxEnd, syEnd - 8.5);
 
           // Shortest angle θ arc between wing normal and sun direction
           const arcR = 44;
@@ -1498,26 +1508,26 @@ export const solarGame: GameModule = {
             ctx.arc(cx, cy, arcR, nRad, nRad + diff, diff < 0);
             ctx.stroke();
             const midA = nRad + diff * 0.5;
-            ctx.font = '700 11px "JetBrains Mono", monospace';
+            ctx.font = '700 14px "JetBrains Mono", monospace';
             ctx.fillStyle = '#fef08a';
             ctx.textAlign = 'center';
-            ctx.fillText(`θ=${Math.round(currentIncidenceDeg)}°`, cx + Math.cos(midA) * (arcR + 18), cy + Math.sin(midA) * (arcR + 18));
+            ctx.fillText(`θ=${Math.round(currentIncidenceDeg)}°`, cx + Math.cos(midA) * (arcR + 22), cy + Math.sin(midA) * (arcR + 22));
           }
         }
 
         // Live Formula Pill cleanly above station (inside safe play area)
-        const formulaY = Math.max(134, cy - wingHalfSpan - 32);
+        const formulaY = Math.max(146, cy - wingHalfSpan - 36);
         const formulaText = !isSunlit
           ? '地影本影区 · P = 0.0 kW（纯锂电池组放电供电）'
           : activeFlareState === 'active'
           ? `CME 顺桨判据: |cos(${Math.round(currentIncidenceDeg)}°)| = ${Math.abs(Math.cos((currentIncidenceDeg * Math.PI) / 180)).toFixed(2)} ${flareSafeFeathered ? '< 0.22 ✓ 安全' : '≥ 0.22 ✕ 受损!'}`
           : `P = ${cfg.pMaxKw} · cos(${Math.round(currentIncidenceDeg)}°)${shadowOccluded ? ' × 0.68(阴影)' : ''} = ${currentGenKw.toFixed(1)} kW`;
 
-        ctx.font = '700 11.5px "JetBrains Mono", "Noto Sans SC", monospace';
-        const tw = ctx.measureText(formulaText).width + 22;
-        ctx.fillStyle = 'rgba(7, 16, 32, 0.86)';
+        ctx.font = '700 14.5px "JetBrains Mono", "Noto Sans SC", monospace';
+        const tw = ctx.measureText(formulaText).width + 26;
+        ctx.fillStyle = 'rgba(7, 16, 32, 0.88)';
         ctx.beginPath();
-        ctx.roundRect(cx - tw / 2, formulaY - 14, tw, 24, 6);
+        ctx.roundRect(cx - tw / 2, formulaY - 17, tw, 30, 6);
         ctx.fill();
         ctx.strokeStyle = activeFlareState === 'active'
           ? flareSafeFeathered
@@ -1528,7 +1538,7 @@ export const solarGame: GameModule = {
         ctx.stroke();
         ctx.fillStyle = activeFlareState === 'active' && !flareSafeFeathered ? '#fca5a5' : '#fef3c7';
         ctx.textAlign = 'center';
-        ctx.fillText(formulaText, cx, formulaY + 2);
+        ctx.fillText(formulaText, cx, formulaY + 3);
         ctx.restore();
       }
     };
@@ -1545,10 +1555,10 @@ export const solarGame: GameModule = {
       const battPct = (batteryKws / cfg.batteryCapKws) * 100;
       const netKw = currentGenKw - currentLoadKw;
 
-      const battH = 62;
+      const battH = 76;
       const battY = busTopY;
-      const cardH = 44;
-      const gap = 8;
+      const cardH = 54;
+      const gap = 9;
 
       const p1Y = battY + battH + 14;
       const p2Y = p1Y + cardH + gap;
@@ -1636,21 +1646,21 @@ export const solarGame: GameModule = {
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
-      ctx.font = '700 10.5px "Noto Sans SC", sans-serif';
+      ctx.font = '700 13.5px "Noto Sans SC", sans-serif';
       ctx.textAlign = 'left';
       ctx.fillStyle = '#e2e8f0';
-      ctx.fillText('100V 锂离子电池组', busX + 10, battY + 17);
+      ctx.fillText('100V 锂离子电池组', busX + 10, battY + 21);
 
-      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.font = '700 14px "JetBrains Mono", monospace';
       ctx.textAlign = 'right';
       ctx.fillStyle = netKw >= 0 ? '#4ade80' : '#fbbf24';
-      ctx.fillText(`${netKw >= 0 ? '+' : ''}${Math.round(netKw)}kW`, busX + busW - 10, battY + 17);
+      ctx.fillText(`${netKw >= 0 ? '+' : ''}${Math.round(netKw)}kW`, busX + busW - 10, battY + 21);
 
       // Battery segmented bar
       const barX = busX + 10;
-      const barY = battY + 27;
+      const barY = battY + 31;
       const barW = busW - 20;
-      const barH = 14;
+      const barH = 18;
       ctx.fillStyle = 'rgba(30, 41, 59, 0.9)';
       ctx.beginPath();
       ctx.roundRect(barX, barY, barW, barH, 4);
@@ -1660,14 +1670,14 @@ export const solarGame: GameModule = {
       ctx.roundRect(barX, barY, Math.max(0, barW * (battPct / 100)), barH, 4);
       ctx.fill();
 
-      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.font = '700 12.5px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(`${Math.round(battPct)}%`, barX + barW / 2, barY + 10.5);
+      ctx.fillText(`${Math.round(battPct)}%`, barX + barW / 2, barY + 13.5);
 
-      ctx.font = '600 9.5px "Noto Sans SC", monospace';
-      ctx.fillStyle = '#94a3b8';
-      ctx.fillText(netKw >= 0 ? '▲ 充电蓄能中' : '▼ 电池放电供总线', busX + busW / 2, battY + 54);
+      ctx.font = '600 12.5px "Noto Sans SC", monospace';
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillText(netKw >= 0 ? '▲ 充电蓄能中' : '▼ 电池放电供总线', busX + busW / 2, battY + 67);
 
       // ---- Vertical Feeder Trunk from Battery -> P1 / P2 / P3 ----
       const trunkX = busX - 10;
@@ -1727,7 +1737,7 @@ export const solarGame: GameModule = {
         // Status indicator LED
         ctx.fillStyle = b.on ? '#ffffff' : '#475569';
         ctx.beginPath();
-        ctx.arc(busX + 12, b.y + 15, b.on ? 3.4 : 3.2, 0, Math.PI * 2);
+        ctx.arc(busX + 12, b.y + 18, b.on ? 3.6 : 3.2, 0, Math.PI * 2);
         ctx.fill();
         if (b.on) {
           ctx.strokeStyle = b.color;
@@ -1735,20 +1745,20 @@ export const solarGame: GameModule = {
           ctx.stroke();
         }
 
-        ctx.font = '700 11.5px "Noto Sans SC", sans-serif';
+        ctx.font = '700 14.5px "Noto Sans SC", sans-serif';
         ctx.textAlign = 'left';
         ctx.fillStyle = b.on ? '#f1f5f9' : '#64748b';
-        ctx.fillText(b.title, busX + 21, b.y + 18);
+        ctx.fillText(b.title, busX + 22, b.y + 22);
 
-        ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.font = '700 14px "JetBrains Mono", monospace';
         ctx.textAlign = 'right';
         ctx.fillStyle = b.on ? b.color : '#64748b';
-        ctx.fillText(b.on ? `${b.kw}kW` : 'OFF', busX + busW - 9, b.y + 18);
+        ctx.fillText(b.on ? `${b.kw}kW` : 'OFF', busX + busW - 9, b.y + 22);
 
-        ctx.font = '500 10px "Noto Sans SC", sans-serif';
+        ctx.font = '500 12.5px "Noto Sans SC", sans-serif';
         ctx.textAlign = 'left';
-        ctx.fillStyle = b.on ? '#94a3b8' : '#64748b';
-        ctx.fillText(b.sub, busX + 10, b.y + 34);
+        ctx.fillStyle = b.on ? '#cbd5e1' : '#64748b';
+        ctx.fillText(b.sub, busX + 10, b.y + 43);
       }
 
       ctx.restore();
@@ -1768,15 +1778,15 @@ export const solarGame: GameModule = {
         ? `✓ 太阳耀斑冲击中 (${flareRemaining.toFixed(1)}s) · 顺桨防护生效！`
         : `✕ 太阳耀斑直击帆板 (${flareRemaining.toFixed(1)}s) · 立即顺桨止损！`;
 
-      ctx.font = '800 13px "JetBrains Mono", "Noto Sans SC", sans-serif';
-      const bw = Math.min(width - 420, Math.max(300, ctx.measureText(text).width + 34));
+      ctx.font = '800 16px "JetBrains Mono", "Noto Sans SC", sans-serif';
+      const bw = Math.min(width - 400, Math.max(340, ctx.measureText(text).width + 38));
       ctx.fillStyle = isWarn
         ? `rgba(120, 53, 15, ${0.88 * pulse})`
         : flareSafeFeathered
         ? 'rgba(6, 78, 59, 0.9)'
         : `rgba(127, 29, 29, ${0.92 * pulse})`;
       ctx.beginPath();
-      ctx.roundRect(bx - bw / 2, by - 18, bw, 36, 8);
+      ctx.roundRect(bx - bw / 2, by - 21, bw, 42, 8);
       ctx.fill();
       ctx.strokeStyle = isWarn ? '#f59e0b' : flareSafeFeathered ? '#22c55e' : '#ef4444';
       ctx.lineWidth = 2;
@@ -1784,7 +1794,7 @@ export const solarGame: GameModule = {
 
       ctx.textAlign = 'center';
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(text, bx, by + 5);
+      ctx.fillText(text, bx, by + 6);
       ctx.restore();
     };
 

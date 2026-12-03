@@ -1302,7 +1302,7 @@ export const roboticArmGame: GameModule = {
         ctx.arc(ad.x, ad.y - 2, 3.8, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
         ctx.textAlign = 'center';
         const sub = isBase
           ? `${ad.id} [锚定基座]`
@@ -1311,13 +1311,13 @@ export const roboticArmGame: GameModule = {
             : isStep1Hint
               ? `① 爬行目标 ${ad.id}`
               : ad.id;
-        const tw = ctx.measureText(sub).width + 12;
-        ctx.fillStyle = 'rgba(7, 15, 29, 0.86)';
+        const tw = ctx.measureText(sub).width + 16;
+        ctx.fillStyle = 'rgba(7, 15, 29, 0.88)';
         ctx.beginPath();
-        ctx.roundRect(ad.x - tw * 0.5, ad.y + 11, tw, 16, 4);
+        ctx.roundRect(ad.x - tw * 0.5, ad.y + 11, tw, 22, 4);
         ctx.fill();
         ctx.fillStyle = isBase ? '#86efac' : isCand ? '#4ade80' : '#ddd6fe';
-        ctx.fillText(sub, ad.x, ad.y + 22.5);
+        ctx.fillText(sub, ad.x, ad.y + 26.5);
       }
 
       // Payload Pickup Carrier Cradle A (machined titanium stanchion)
@@ -1371,10 +1371,10 @@ export const roboticArmGame: GameModule = {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      ctx.font = '700 10.5px "JetBrains Mono", monospace';
+      ctx.font = '700 14px "JetBrains Mono", "Noto Sans SC", monospace';
       ctx.textAlign = 'center';
       ctx.fillStyle = slotNear ? '#86efac' : '#7dd3fc';
-      ctx.fillText(slotNear ? '✓ 按 Space 锁紧对接' : cfg.targetSlot.label, sx, sy - 24);
+      ctx.fillText(slotNear ? '✓ 按 Space 锁紧对接' : cfg.targetSlot.label, sx, sy - 27);
 
       ctx.restore();
     };
@@ -1449,10 +1449,10 @@ export const roboticArmGame: GameModule = {
           ctx.fill();
         }
 
-        ctx.font = '700 9.5px "JetBrains Mono", monospace';
+        ctx.font = '700 13px "JetBrains Mono", "Noto Sans SC", monospace';
         ctx.textAlign = 'center';
         ctx.fillStyle = '#fca5a5';
-        ctx.fillText(obs.label, obs.x, obs.topY - 22);
+        ctx.fillText(obs.label, obs.x, obs.topY - 25);
       }
       ctx.restore();
     };
@@ -1473,13 +1473,13 @@ export const roboticArmGame: GameModule = {
 
       if (!carrying && !payloadDocked) {
         ctx.save();
-        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
         ctx.textAlign = 'center';
         ctx.fillStyle = dTip <= 44 ? '#4ade80' : '#fde68a';
         ctx.fillText(
           dTip <= 44 ? '[按 Space] 抓取载荷' : '科学实验载荷 (4.2t)',
           payloadX,
-          payloadY - 30
+          payloadY - 33
         );
         ctx.restore();
       }
@@ -1573,13 +1573,13 @@ export const roboticArmGame: GameModule = {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      ctx.font = '600 10.5px "JetBrains Mono", monospace';
+      ctx.font = '700 14px "JetBrains Mono", "Noto Sans SC", monospace';
       ctx.fillStyle = '#c4b5fd';
       ctx.textAlign = 'center';
       ctx.fillText(
         `工作包络 R = 10.2m (基座 ${activeBaseId})`,
         clamp(base.x, -260, 260),
-        Math.max(-156, base.y - R_MAX + 16)
+        Math.max(-156, base.y - R_MAX + 20)
       );
 
       // 2. Joint Angle Arcs & Live Readouts (θ1, θ2)

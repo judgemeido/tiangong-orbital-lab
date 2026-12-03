@@ -377,8 +377,8 @@ class EarthObservationGame implements GameInstance {
 
   private getStageRect(): StageRect {
     const compact = this.width <= 1380 || this.height <= 790;
-    const topSafe = compact ? 132 : 158;
-    const botSafe = compact ? 86 : 100;
+    const topSafe = compact ? 154 : 178;
+    const botSafe = compact ? 92 : 106;
     const sidePad = clamp(this.width * 0.032, 22, 48);
     const x = sidePad;
     const y = topSafe;
@@ -1231,12 +1231,12 @@ class EarthObservationGame implements GameInstance {
       ctx.moveTo(st.x, sy);
       ctx.lineTo(st.x + st.w, sy);
       ctx.stroke();
-      if (mode === 'ambient' && sy > st.y + 42 && sy < st.y + st.h - 42) {
+      if (mode === 'ambient' && sy > st.y + 44 && sy < st.y + st.h - 44) {
         const lat = (36.4 - wy * 0.0018).toFixed(1);
-        ctx.fillStyle = 'rgba(148, 163, 184, 0.36)';
-        ctx.font = '600 10px "Saira", monospace';
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.48)';
+        ctx.font = '600 12.5px "Saira", monospace';
         ctx.textAlign = 'right';
-        ctx.fillText(`${lat}°N`, st.x + st.w - 8, sy - 4);
+        ctx.fillText(`${lat}°N`, st.x + st.w - 10, sy - 5);
       }
     }
     const colCount = 6;
@@ -1342,10 +1342,10 @@ class EarthObservationGame implements GameInstance {
     ctx.stroke();
 
     if (mode === 'ambient') {
-      ctx.fillStyle = 'rgba(148, 163, 184, 0.78)';
-      ctx.font = '600 11px "Saira", "Noto Sans SC", sans-serif';
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
+      ctx.font = '600 13.5px "Saira", "Noto Sans SC", sans-serif';
       ctx.textAlign = 'right';
-      ctx.fillText('NIGHT TERMINATOR · 晨昏夜暗区（需热红外 IR）', st.x + st.w - 18, topY + 18);
+      ctx.fillText('NIGHT TERMINATOR · 晨昏夜暗区（需热红外 IR）', st.x + st.w - 18, topY + 21);
     }
   }
 
@@ -1369,8 +1369,8 @@ class EarthObservationGame implements GameInstance {
       ctx.beginPath();
       ctx.ellipse(cx, centerY, rx * 0.88, ry * 0.86, 0, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.fillStyle = 'rgba(74, 222, 128, 0.65)';
-      ctx.font = '600 10px "Saira", "Noto Sans SC", sans-serif';
+      ctx.fillStyle = 'rgba(74, 222, 128, 0.75)';
+      ctx.font = '600 13px "Saira", "Noto Sans SC", sans-serif';
       ctx.textAlign = 'left';
       ctx.fillText('SAR 穿云透视中', cx - rx * 0.72, centerY - ry * 0.62);
       ctx.restore();
@@ -1423,16 +1423,18 @@ class EarthObservationGame implements GameInstance {
     }
 
     if (mode === 'ambient') {
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
-      roundedRect(ctx, cx - 96, centerY - ry * 0.82, 192, 20, 3);
+      const cloudTxt = '台风浓云覆盖（需 SAR 穿云）';
+      ctx.font = '600 13.5px "Saira", "Noto Sans SC", sans-serif';
+      const cw = ctx.measureText(cloudTxt).width + 20;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+      roundedRect(ctx, cx - cw * 0.5, centerY - ry * 0.82 - 2, cw, 25, 3);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(74, 222, 128, 0.45)';
+      ctx.strokeStyle = 'rgba(74, 222, 128, 0.48)';
       ctx.lineWidth = 1;
       ctx.stroke();
       ctx.fillStyle = '#e2e8f0';
-      ctx.font = '600 11px "Saira", "Noto Sans SC", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('台风浓云覆盖（需 SAR 穿云）', cx, centerY - ry * 0.82 + 14);
+      ctx.fillText(cloudTxt, cx, centerY - ry * 0.82 + 15);
     }
     ctx.restore();
   }
@@ -1451,13 +1453,14 @@ class EarthObservationGame implements GameInstance {
         ctx.strokeStyle = 'rgba(74, 222, 128, 0.75)';
         ctx.lineWidth = 1.4;
         ctx.strokeRect(tx - 18, ty - 14, 36, 28);
-        ctx.fillStyle = 'rgba(6, 24, 16, 0.82)';
-        roundedRect(ctx, tx - 38, ty + 18, 76, 18, 3);
+        ctx.font = '600 13.5px "Saira", "Noto Sans SC", sans-serif';
+        const aw = ctx.measureText('✓ 已存档').width + 18;
+        ctx.fillStyle = 'rgba(6, 24, 16, 0.88)';
+        roundedRect(ctx, tx - aw * 0.5, ty + 18, aw, 24, 3);
         ctx.fill();
         ctx.fillStyle = '#4ade80';
-        ctx.font = '600 11px "Saira", "Noto Sans SC", sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('✓ 已存档', tx, ty + 31);
+        ctx.fillText('✓ 已存档', tx, ty + 35);
         ctx.restore();
         continue;
       }
@@ -1498,17 +1501,17 @@ class EarthObservationGame implements GameInstance {
           : t.requiredBand === 'ir'
             ? `${t.code} · 夜暗热源`
             : `${t.code} · 云下目标`;
-      ctx.font = '600 11px "Saira", "Noto Sans SC", sans-serif';
-      const tw = ctx.measureText(tag).width + 14;
-      ctx.fillStyle = 'rgba(7, 12, 20, 0.86)';
-      roundedRect(ctx, tx - tw * 0.5, ty + 24, tw, 20, 3);
+      ctx.font = '600 13.5px "Saira", "Noto Sans SC", sans-serif';
+      const tw = ctx.measureText(tag).width + 18;
+      ctx.fillStyle = 'rgba(7, 12, 20, 0.9)';
+      roundedRect(ctx, tx - tw * 0.5, ty + 24, tw, 25, 3);
       ctx.fill();
       ctx.strokeStyle = band.color;
       ctx.lineWidth = 1;
       ctx.stroke();
       ctx.fillStyle = '#e2e8f0';
       ctx.textAlign = 'center';
-      ctx.fillText(tag, tx, ty + 38);
+      ctx.fillText(tag, tx, ty + 41);
 
       ctx.restore();
     }
@@ -1686,13 +1689,15 @@ class EarthObservationGame implements GameInstance {
 
         // Temperature readout badge
         if (t.tempC) {
-          ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
-          roundedRect(ctx, 16, -24, 54, 17, 3);
+          ctx.font = '700 13px "Saira", monospace';
+          const tempStr = `+${t.tempC}°C`;
+          const twTemp = ctx.measureText(tempStr).width + 14;
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+          roundedRect(ctx, 16, -28, twTemp, 22, 3);
           ctx.fill();
           ctx.fillStyle = '#fde68a';
-          ctx.font = '700 10.5px "Saira", monospace';
           ctx.textAlign = 'center';
-          ctx.fillText(`+${t.tempC}°C`, 43, -12);
+          ctx.fillText(tempStr, 16 + twTemp * 0.5, -12.5);
         }
       } else {
         // Weak radar return in SAR for wildfire
@@ -1728,9 +1733,9 @@ class EarthObservationGame implements GameInstance {
       ctx.lineTo(8, 5);
       ctx.stroke();
       ctx.fillStyle = '#bbf7d0';
-      ctx.font = '600 10px "Saira", "Noto Sans SC", sans-serif';
+      ctx.font = '700 13px "Saira", "Noto Sans SC", sans-serif';
       ctx.textAlign = 'left';
-      ctx.fillText('堤坝决口', 12, -14);
+      ctx.fillText('堤坝决口', 12, -16);
     } else if (t.visual === 'typhoon-eye') {
       // SAR ocean surface wind-speed vortex rings
       for (let r = 10; r <= 30; r += 10) {
@@ -1747,9 +1752,9 @@ class EarthObservationGame implements GameInstance {
       ctx.arc(0, 0, 7, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#86efac';
-      ctx.font = '600 10px "Saira", monospace';
+      ctx.font = '700 13px "Saira", monospace';
       ctx.textAlign = 'center';
-      ctx.fillText('EYE 48m/s', 0, -24);
+      ctx.fillText('EYE 48m/s', 0, -26);
     } else if (t.visual === 'storm-tanker') {
       // SAR bright metallic double-bounce corner reflector + cross flare!
       ctx.rotate(t.heading);
@@ -1888,17 +1893,17 @@ class EarthObservationGame implements GameInstance {
 
     // Top-left sensor band badge attached directly above frame
     const badgeText = `${bandInfo.name} · ${bandInfo.wavelength}`;
-    ctx.font = '600 11.5px "Saira", "Noto Sans SC", sans-serif';
-    const bw = ctx.measureText(badgeText).width + 18;
-    ctx.fillStyle = 'rgba(6, 11, 18, 0.92)';
-    roundedRect(ctx, vx, vy - 25, bw, 21, 3);
+    ctx.font = '700 14px "Saira", "Noto Sans SC", sans-serif';
+    const bw = ctx.measureText(badgeText).width + 20;
+    ctx.fillStyle = 'rgba(6, 11, 18, 0.94)';
+    roundedRect(ctx, vx, vy - 30, bw, 26, 3);
     ctx.fill();
     ctx.strokeStyle = frameColor;
     ctx.lineWidth = 1.1;
     ctx.stroke();
     ctx.fillStyle = frameColor;
     ctx.textAlign = 'left';
-    ctx.fillText(badgeText, vx + 9, vy - 10);
+    ctx.fillText(badgeText, vx + 10, vy - 12);
 
     // Bottom status bar directly below viewfinder (Lock status / Band mismatch guidance)
     let statusText = '侧摆对准过境目标 · Q/W/E 切波段';
@@ -1911,11 +1916,11 @@ class EarthObservationGame implements GameInstance {
       statusText = `波段不匹配 · 请按 ${need.key} 切 ${need.name}`;
       statusColor = '#fbbf24';
     }
-    ctx.font = '600 12px "Saira", "Noto Sans SC", sans-serif';
-    const sw = Math.max(vw, ctx.measureText(statusText).width + 22);
+    ctx.font = '700 14.5px "Saira", "Noto Sans SC", sans-serif';
+    const sw = Math.max(vw, ctx.measureText(statusText).width + 26);
     const sx = vx + (vw - sw) * 0.5;
-    ctx.fillStyle = 'rgba(6, 11, 18, 0.92)';
-    roundedRect(ctx, sx, vy + vh + 6, sw, 23, 3);
+    ctx.fillStyle = 'rgba(6, 11, 18, 0.94)';
+    roundedRect(ctx, sx, vy + vh + 6, sw, 28, 3);
     ctx.fill();
     ctx.strokeStyle = validLock
       ? 'rgba(74, 222, 128, 0.75)'
@@ -1926,17 +1931,17 @@ class EarthObservationGame implements GameInstance {
     ctx.stroke();
     ctx.fillStyle = statusColor;
     ctx.textAlign = 'center';
-    ctx.fillText(statusText, vx + vw * 0.5, vy + vh + 22);
+    ctx.fillText(statusText, vx + vw * 0.5, vy + vh + 25);
   }
 
   private drawApproachBeacons(ctx: CanvasRenderingContext2D, st: StageRect): void {
     // Preview targets about to enter from the top within the next ~340px
-    const leftSafeBeacon = this.host.hud.isPhysicsOverlayEnabled() ? 330 : 96;
+    const leftSafeBeacon = this.host.hud.isPhysicsOverlayEnabled() ? 404 : 112;
     for (const t of this.targets) {
       if (t.captured || t.missed) continue;
       const ty = this.worldYToScreenY(t.worldY, st);
       if (ty < st.y - 26 && ty > st.y - 340) {
-        const tx = clamp(st.x + t.xNorm * st.w, st.x + leftSafeBeacon, st.x + st.w - 300);
+        const tx = clamp(st.x + t.xNorm * st.w, st.x + leftSafeBeacon, st.x + st.w - 350);
         const band = BAND_META[t.requiredBand];
         const tag =
           t.requiredBand === 'rgb'
@@ -1945,17 +1950,17 @@ class EarthObservationGame implements GameInstance {
               ? '▼ 夜暗热源 (IR)'
               : '▼ 浓云目标 (SAR)';
         ctx.save();
-        ctx.font = '600 11px "Saira", "Noto Sans SC", sans-serif';
-        const w = ctx.measureText(tag).width + 14;
-        ctx.fillStyle = 'rgba(7, 12, 20, 0.9)';
-        roundedRect(ctx, tx - w * 0.5, st.y + 8, w, 21, 3);
+        ctx.font = '700 13.5px "Saira", "Noto Sans SC", sans-serif';
+        const w = ctx.measureText(tag).width + 18;
+        ctx.fillStyle = 'rgba(7, 12, 20, 0.92)';
+        roundedRect(ctx, tx - w * 0.5, st.y + 8, w, 26, 3);
         ctx.fill();
         ctx.strokeStyle = band.color;
         ctx.lineWidth = 1.1;
         ctx.stroke();
         ctx.fillStyle = band.color;
         ctx.textAlign = 'center';
-        ctx.fillText(tag, tx, st.y + 22);
+        ctx.fillText(tag, tx, st.y + 26);
         ctx.restore();
       }
     }
@@ -1966,10 +1971,10 @@ class EarthObservationGame implements GameInstance {
       const alpha = clamp(s.life / (s.maxLife * 0.55), 0, 1);
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.font = '700 12px "Saira", "Noto Sans SC", sans-serif';
-      const w = ctx.measureText(s.label).width + 18;
-      ctx.fillStyle = 'rgba(6, 18, 14, 0.92)';
-      roundedRect(ctx, s.x - w * 0.5, s.y - 34, w, 22, 3);
+      ctx.font = '700 14.5px "Saira", "Noto Sans SC", sans-serif';
+      const w = ctx.measureText(s.label).width + 22;
+      ctx.fillStyle = 'rgba(6, 18, 14, 0.94)';
+      roundedRect(ctx, s.x - w * 0.5, s.y - 38, w, 28, 3);
       ctx.fill();
       ctx.strokeStyle = BAND_META[s.band].color;
       ctx.lineWidth = 1.2;
@@ -1987,31 +1992,38 @@ class EarthObservationGame implements GameInstance {
     ctx.lineWidth = 1;
     ctx.strokeRect(st.x, st.y, st.w, st.h);
 
-    // Top roll-angle ruler strip (integrated cleanly along top frame border)
+    // Top roll-angle ruler strip (centered cleanly in the open channel between left & right HUD panels)
     const rulerY = st.y - 12;
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+    const rulerCx = st.x + st.w * 0.5;
+    const rulerHalf = clamp((st.w - 740) * 0.44, 148, st.w * 0.27);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(st.x + 80, rulerY);
-    ctx.lineTo(st.x + st.w - 80, rulerY);
+    ctx.moveTo(rulerCx - rulerHalf - 10, rulerY);
+    ctx.lineTo(rulerCx + rulerHalf + 10, rulerY);
     ctx.stroke();
 
     const rollMarks = [-30, -15, 0, 15, 30];
-    ctx.font = '600 10.5px "Saira", monospace';
+    ctx.font = '700 12.5px "Saira", monospace';
     ctx.textAlign = 'center';
     for (const deg of rollMarks) {
-      const mx = st.x + st.w * (0.5 + (deg / 64) * 0.72);
+      const mx = rulerCx + (deg / 30) * rulerHalf;
       ctx.strokeStyle = deg === 0 ? '#4ade80' : 'rgba(148, 163, 184, 0.45)';
       ctx.beginPath();
       ctx.moveTo(mx, rulerY - 4);
       ctx.lineTo(mx, rulerY + 4);
       ctx.stroke();
-      ctx.fillStyle = deg === 0 ? '#86efac' : '#94a3b8';
-      ctx.fillText(deg === 0 ? '0° NADIR' : `${deg > 0 ? '+' : ''}${deg}°`, mx, rulerY - 7);
+      ctx.fillStyle = deg === 0 ? '#86efac' : '#cbd5e1';
+      ctx.fillText(deg === 0 ? '0° NADIR' : `${deg > 0 ? '+' : ''}${deg}°`, mx, rulerY - 8);
     }
 
-    // Live roll-angle pointer triangle tracking swath center
-    const ptrX = viewX + st.swathW * 0.5;
+    // Live roll-angle pointer triangle tracking satellite roll angle along ruler
+    const ptrX = clamp(
+      rulerCx + (this.rollAngleDeg / 30) * rulerHalf,
+      rulerCx - rulerHalf - 6,
+      rulerCx + rulerHalf + 6
+    );
+    void viewX;
     ctx.fillStyle = BAND_META[this.activeBand].color;
     ctx.beginPath();
     ctx.moveTo(ptrX, rulerY + 6);
@@ -2023,30 +2035,30 @@ class EarthObservationGame implements GameInstance {
     // Top-right orbital pass readout pill (clear of top-right HUD cards & bottom-left controls)
     const latDeg = (36.4 - this.scrollY * 0.0018).toFixed(2);
     const orbitTag = `轨道 400 km · 星下点 ${latDeg}°N · 剩余 ${Math.ceil(this.timeLeft)}s`;
-    ctx.font = '600 11.5px "Saira", "Noto Sans SC", monospace';
-    const ow = ctx.measureText(orbitTag).width + 20;
-    ctx.fillStyle = 'rgba(6, 11, 18, 0.9)';
-    roundedRect(ctx, st.x + st.w - ow - 12, st.y + 10, ow, 22, 3);
+    ctx.font = '700 13.5px "Saira", "Noto Sans SC", monospace';
+    const ow = ctx.measureText(orbitTag).width + 24;
+    ctx.fillStyle = 'rgba(6, 11, 18, 0.92)';
+    roundedRect(ctx, st.x + st.w - ow - 12, st.y + 8, ow, 26, 3);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.3)';
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.32)';
     ctx.lineWidth = 1;
     ctx.stroke();
-    ctx.fillStyle = this.timeLeft < 18 ? '#fbbf24' : '#cbd5e1';
+    ctx.fillStyle = this.timeLeft < 18 ? '#fbbf24' : '#e2e8f0';
     ctx.textAlign = 'right';
-    ctx.fillText(orbitTag, st.x + st.w - 22, st.y + 25);
+    ctx.fillText(orbitTag, st.x + st.w - 24, st.y + 26);
 
     // Bottom-right band capability micro-legend (keeps physical rules visible at a glance)
     const legendText = 'Q 可见光(晴空)  ·  W 热红外(夜视)  ·  E 雷达SAR(穿云)';
-    const lw = ctx.measureText(legendText).width + 20;
-    ctx.fillStyle = 'rgba(6, 11, 18, 0.88)';
-    roundedRect(ctx, st.x + st.w - lw - 12, st.y + st.h - 32, lw, 22, 3);
+    const lw = ctx.measureText(legendText).width + 24;
+    ctx.fillStyle = 'rgba(6, 11, 18, 0.9)';
+    roundedRect(ctx, st.x + st.w - lw - 12, st.y + st.h - 34, lw, 26, 3);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
     ctx.lineWidth = 1;
     ctx.stroke();
-    ctx.fillStyle = '#94a3b8';
+    ctx.fillStyle = '#cbd5e1';
     ctx.textAlign = 'right';
-    ctx.fillText(legendText, st.x + st.w - 22, st.y + st.h - 17);
+    ctx.fillText(legendText, st.x + st.w - 24, st.y + st.h - 16);
   }
 
   private drawPhysicsOverlay(
@@ -2058,11 +2070,11 @@ class EarthObservationGame implements GameInstance {
     const info = BAND_META[this.activeBand];
     const px = st.x + 14;
     const py = st.y + 44;
-    const pw = 296;
-    const ph = 112;
+    const pw = 376;
+    const ph = 136;
 
     ctx.save();
-    ctx.fillStyle = 'rgba(5, 11, 20, 0.92)';
+    ctx.fillStyle = 'rgba(5, 11, 20, 0.94)';
     roundedRect(ctx, px, py, pw, ph, 4);
     ctx.fill();
     ctx.strokeStyle = info.color;
@@ -2070,29 +2082,29 @@ class EarthObservationGame implements GameInstance {
     ctx.stroke();
 
     ctx.fillStyle = info.color;
-    ctx.font = '700 12px "Saira", "Noto Sans SC", sans-serif';
+    ctx.font = '700 15px "Saira", "Noto Sans SC", sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText(`遥感物理模式 · ${info.name}`, px + 12, py + 22);
+    ctx.fillText(`遥感物理模式 · ${info.name}`, px + 14, py + 26);
 
     ctx.fillStyle = '#e2e8f0';
-    ctx.font = '500 11.5px "Saira", "Noto Sans SC", monospace';
-    ctx.fillText(`波段谱窗: ${info.wavelength} ｜ 地面分辨率: ${info.resolution}`, px + 12, py + 44);
+    ctx.font = '600 13.5px "Saira", "Noto Sans SC", monospace';
+    ctx.fillText(`波段谱窗: ${info.wavelength} ｜ 分辨率: ${info.resolution}`, px + 14, py + 52);
     ctx.fillText(
-      `侧摆姿态角: ${this.rollAngleDeg >= 0 ? '+' : ''}${this.rollAngleDeg.toFixed(1)}° ｜ 星下点速: 7.12 km/s`,
-      px + 12,
-      py + 64
+      `侧摆角: ${this.rollAngleDeg >= 0 ? '+' : ''}${this.rollAngleDeg.toFixed(1)}° ｜ 星下点速: 7.12 km/s`,
+      px + 14,
+      py + 76
     );
-    ctx.fillStyle = '#94a3b8';
+    ctx.fillStyle = '#cbd5e1';
     ctx.fillText(
       this.activeBand === 'sar'
-        ? '物理原理: λ≈5.6cm 远大于云滴，发生瑞利透射无遮挡'
+        ? '原理: λ≈5.6cm 远大于云滴，瑞利透射穿云'
         : this.activeBand === 'ir'
-          ? '物理原理: 普朗克黑体热辐射，无需日照即可夜间测温'
-          : '物理原理: 太阳反射光谱成像，分辨率最高但受云夜阻挡',
-      px + 12,
-      py + 86
+          ? '原理: 普朗克热辐射，夜间无光照直测火源'
+          : '原理: 太阳反射成像，高清但受云夜阻挡',
+      px + 14,
+      py + 100
     );
-    ctx.fillText(`当前视场宽: ~${Math.round(st.swathW * 0.12)} km 刈幅`, px + 12, py + 102);
+    ctx.fillText(`当前视场宽: ~${Math.round(st.swathW * 0.12)} km 刈幅`, px + 14, py + 123);
 
     // Draw swath center roll angle arc inside viewfinder
     const cx = vx + st.swathW * 0.5;
@@ -2122,13 +2134,13 @@ class EarthObservationGame implements GameInstance {
 
     ctx.save();
     ctx.globalAlpha = alpha;
-    ctx.font = '600 12.5px "Saira", "Noto Sans SC", sans-serif';
-    const w = Math.min(st.w - 40, ctx.measureText(banner.text).width + 32);
+    ctx.font = '700 15px "Saira", "Noto Sans SC", sans-serif';
+    const w = Math.min(st.w - 40, ctx.measureText(banner.text).width + 36);
     const x = st.x + (st.w - w) * 0.5;
-    const y = st.y + 38;
+    const y = st.y + 42;
 
-    ctx.fillStyle = 'rgba(6, 11, 18, 0.94)';
-    roundedRect(ctx, x, y, w, 30, 4);
+    ctx.fillStyle = 'rgba(6, 11, 18, 0.95)';
+    roundedRect(ctx, x, y, w, 34, 4);
     ctx.fill();
     ctx.strokeStyle = border;
     ctx.lineWidth = 1.3;
@@ -2136,7 +2148,7 @@ class EarthObservationGame implements GameInstance {
 
     ctx.fillStyle = '#f1f5f9';
     ctx.textAlign = 'center';
-    ctx.fillText(banner.text, x + w * 0.5, y + 20);
+    ctx.fillText(banner.text, x + w * 0.5, y + 23);
     ctx.restore();
   }
 }

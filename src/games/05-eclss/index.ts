@@ -369,22 +369,22 @@ export const eclssGame: GameModule = {
 
     function getMapRect(w: number, h: number): MapRect {
       const compact = h <= 760 || w <= 1440;
-      const topSafe = compact ? 132 : 160;
-      const botSafe = compact ? 86 : 100;
+      const topSafe = compact ? 150 : 176;
+      const botSafe = compact ? 94 : 108;
       const sidePad = clamp(w * 0.032, 22, 50);
       const pw = Math.max(580, w - sidePad * 2);
       const ph = Math.max(330, h - topSafe - botSafe);
-      const vernierW = clamp(pw * 0.44, 300, 480);
-      const vernierH = 38;
+      const vernierW = clamp(pw * 0.48, 340, 520);
+      const vernierH = 44;
       return {
         x: sidePad,
         y: topSafe,
         w: pw,
         h: ph,
         cx: sidePad + pw * 0.5,
-        cy: topSafe + (ph - 44) * 0.5,
+        cy: topSafe + (ph - 52) * 0.5,
         vernierX: sidePad + (pw - vernierW) * 0.5,
-        vernierY: topSafe + ph - vernierH - 8,
+        vernierY: topSafe + ph - vernierH - 6,
         vernierW,
         vernierH,
       };
@@ -1121,7 +1121,7 @@ export const eclssGame: GameModule = {
 
     function drawCartographicMap(w: number, h: number, mr: MapRect): void {
       const cfg = getCfg();
-      const mapH = mr.h - 46;
+      const mapH = mr.h - 54;
 
       // Deep neutral obsidian canvas ground (zero violet)
       ctx.fillStyle = '#060a10';
@@ -1223,8 +1223,8 @@ export const eclssGame: GameModule = {
           ctx.lineWidth = 1.2;
           ctx.strokeRect(bx, by, bw, bh);
 
-          ctx.fillStyle = 'rgba(148, 163, 184, 0.72)';
-          ctx.font = '700 11.5px "Saira", "Noto Sans SC", sans-serif';
+          ctx.fillStyle = 'rgba(148, 163, 184, 0.8)';
+          ctx.font = '700 14px "Saira", "Noto Sans SC", sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(`高楼 ${b.heightFloors}F`, bx + bw * 0.5, by + bh * 0.5);
@@ -1259,13 +1259,13 @@ export const eclssGame: GameModule = {
         ctx.setLineDash([]);
 
         ctx.fillStyle = dualFreqEnabled ? '#86efac' : '#fde68a';
-        ctx.font = '700 11.5px "Saira", "Noto Sans SC", sans-serif';
+        ctx.font = '700 14px "Saira", "Noto Sans SC", sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'bottom';
         ctx.fillText(
           dualFreqEnabled ? '双频已消除电离层延迟' : '电离层延迟区 (按 Q 开双频)',
           fx,
-          fy - fry - 4
+          fy - fry - 6
         );
       }
 
@@ -1341,9 +1341,9 @@ export const eclssGame: GameModule = {
             : sat.ionoAffected && !dualFreqEnabled
             ? '电离层延迟 +22m'
             : `ρ ${(20200 + measuredR * 0.4).toFixed(0)}km`;
-          ctx.font = '700 11.5px "Saira", "Noto Sans SC", sans-serif';
-          const tw = ctx.measureText(txt).width + 10;
-          roundedRect(ctx, mx - tw * 0.5, my - 9, tw, 18, 2);
+          ctx.font = '700 14px "Saira", "Noto Sans SC", sans-serif';
+          const tw = ctx.measureText(txt).width + 14;
+          roundedRect(ctx, mx - tw * 0.5, my - 11.5, tw, 23, 2);
           ctx.fillStyle = 'rgba(9, 16, 25, 0.9)';
           ctx.fill();
           ctx.strokeStyle = hasIssue ? '#f59e0b' : 'rgba(56, 189, 248, 0.4)';
@@ -1378,18 +1378,18 @@ export const eclssGame: GameModule = {
 
         // Target mission pill cleanly underneath
         const missionLabel = `${activeTarget.title} · ${Math.ceil(activeTarget.patience)}s`;
-        ctx.font = '700 13px "Saira", "Noto Sans SC", sans-serif';
-        const mw = ctx.measureText(missionLabel).width + 18;
-        roundedRect(ctx, tPos.x - mw * 0.5, tPos.y + 16, mw, 24, 2);
-        ctx.fillStyle = 'rgba(9, 16, 25, 0.92)';
+        ctx.font = '700 15.5px "Saira", "Noto Sans SC", sans-serif';
+        const mw = ctx.measureText(missionLabel).width + 22;
+        roundedRect(ctx, tPos.x - mw * 0.5, tPos.y + 16, mw, 28, 2);
+        ctx.fillStyle = 'rgba(9, 16, 25, 0.94)';
         ctx.fill();
-        ctx.strokeStyle = canLockNow ? '#22c55e' : 'rgba(226, 232, 240, 0.32)';
+        ctx.strokeStyle = canLockNow ? '#22c55e' : 'rgba(226, 232, 240, 0.36)';
         ctx.lineWidth = canLockNow ? 1.6 : 1;
         ctx.stroke();
         ctx.fillStyle = canLockNow ? '#86efac' : '#f8fafc';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(missionLabel, tPos.x, tPos.y + 28);
+        ctx.fillText(missionLabel, tPos.x, tPos.y + 30);
 
         // Computed GNSS Fix Crosshair + Error Circle
         if (estimatedFix.valid) {
@@ -1415,9 +1415,9 @@ export const eclssGame: GameModule = {
 
           if (canLockNow) {
             const lockTxt = `误差 ${computedErrorMeters.toFixed(2)}m · 点击/按Space锁定`;
-            ctx.font = '800 13px "Saira", "Noto Sans SC", sans-serif';
-            const lw = ctx.measureText(lockTxt).width + 16;
-            roundedRect(ctx, -lw * 0.5, -errR - 30, lw, 22, 2);
+            ctx.font = '800 15.5px "Saira", "Noto Sans SC", sans-serif';
+            const lw = ctx.measureText(lockTxt).width + 20;
+            roundedRect(ctx, -lw * 0.5, -errR - 36, lw, 28, 2);
             ctx.fillStyle = '#14532d';
             ctx.fill();
             ctx.strokeStyle = '#22c55e';
@@ -1426,7 +1426,7 @@ export const eclssGame: GameModule = {
             ctx.fillStyle = '#dcfce7';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillText(lockTxt, 0, -errR - 19);
+            ctx.fillText(lockTxt, 0, -errR - 22);
           }
           ctx.restore();
         }
@@ -1469,13 +1469,13 @@ export const eclssGame: GameModule = {
 
         // Satellite Name + Elevation Badge
         const label = `${sat.label} · 仰角${sat.elevationDeg}°`;
-        ctx.font = '700 12px "Saira", "Noto Sans SC", sans-serif';
-        const tw = ctx.measureText(label).width + 10;
-        const ly = sat.y > mr.cy ? 21 : -21;
-        roundedRect(ctx, -tw * 0.5, ly - 9, tw, 18, 2);
-        ctx.fillStyle = 'rgba(9, 16, 25, 0.92)';
+        ctx.font = '700 14.5px "Saira", "Noto Sans SC", sans-serif';
+        const tw = ctx.measureText(label).width + 14;
+        const ly = sat.y > mr.cy ? 24 : -24;
+        roundedRect(ctx, -tw * 0.5, ly - 11.5, tw, 23, 2);
+        ctx.fillStyle = 'rgba(9, 16, 25, 0.94)';
         ctx.fill();
-        ctx.strokeStyle = issue ? '#f59e0b' : sat.selected ? '#22c55e' : 'rgba(148, 163, 184, 0.28)';
+        ctx.strokeStyle = issue ? '#f59e0b' : sat.selected ? '#22c55e' : 'rgba(148, 163, 184, 0.32)';
         ctx.lineWidth = 1;
         ctx.stroke();
         ctx.fillStyle = issue ? '#fde68a' : sat.selected ? '#86efac' : '#e2e8f0';
@@ -1487,8 +1487,8 @@ export const eclssGame: GameModule = {
       }
 
       // Centered Top Skyplot Watermark (clean open space between left objective & right telemetry)
-      ctx.fillStyle = 'rgba(148, 163, 184, 0.56)';
-      ctx.font = '600 11.5px "Saira", monospace';
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.62)';
+      ctx.font = '600 13.5px "Saira", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'top';
       ctx.fillText('BEIDOU-3 MEO/IGSO SKYPLOT · 39.92°N 116.40°E', mr.cx, mr.y + 10);
@@ -1506,7 +1506,7 @@ export const eclssGame: GameModule = {
       // Track & Ticks
       const trackX = mr.vernierX + 18;
       const trackW = mr.vernierW - 36;
-      const trackY = mr.vernierY + 25;
+      const trackY = mr.vernierY + 31;
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -1534,7 +1534,7 @@ export const eclssGame: GameModule = {
       ctx.strokeRect(thumbX - 6, trackY - 8, 12, 16);
 
       ctx.fillStyle = '#cbd5e1';
-      ctx.font = '700 12px "Saira", "Noto Sans SC", sans-serif';
+      ctx.font = '700 14.5px "Saira", "Noto Sans SC", sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
       ctx.fillText('原子钟纳秒校准（拖动 / 滚轮 / A·D）', mr.vernierX + 12, mr.vernierY + 5);
@@ -1552,12 +1552,12 @@ export const eclssGame: GameModule = {
       ctx.save();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.font = '700 13.5px "Saira", "Noto Sans SC", sans-serif';
+      ctx.font = '700 16px "Saira", "Noto Sans SC", sans-serif';
       for (const n of notes) {
         const a = clamp(n.life / (n.maxLife * 0.45), 0, 1);
         ctx.globalAlpha = a;
-        const tw = ctx.measureText(n.text).width + 20;
-        roundedRect(ctx, n.x - tw * 0.5, n.y - 13, tw, 26, 2);
+        const tw = ctx.measureText(n.text).width + 24;
+        roundedRect(ctx, n.x - tw * 0.5, n.y - 16, tw, 32, 2);
         ctx.fillStyle = 'rgba(9, 14, 23, 0.94)';
         ctx.fill();
         ctx.strokeStyle = n.color;

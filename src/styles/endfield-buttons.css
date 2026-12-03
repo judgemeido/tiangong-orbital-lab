@@ -666,10 +666,10 @@ body {
 .hud-level-btn {
   --btn-cut: var(--ef-cut);
   --fill: #262626;
-  height: 34px;
-  padding: 0 calc(8px + var(--btn-cut)) 0 8px;
+  height: 36px;
+  padding: 0 calc(9px + var(--btn-cut)) 0 9px;
   gap: 5px;
-  font-size: 13.5px;
+  font-size: 15px;
   font-weight: 700;
   color: var(--ef-ink);
 }
@@ -694,10 +694,10 @@ body {
 .hud-btn {
   --btn-cut: var(--ef-btn-cut);
   --fill: #262626;
-  height: 40px;
-  padding: 0 calc(12px + var(--btn-cut)) 0 12px;
+  height: 42px;
+  padding: 0 calc(13px + var(--btn-cut)) 0 13px;
   gap: 6px;
-  font-size: 14.5px;
+  font-size: 16px;
   font-weight: 700;
   color: var(--ef-ink);
 }
@@ -723,10 +723,10 @@ body {
   --btn-cut: var(--ef-btn-cut);
   --fill: #282828;
   background: var(--fill);
-  min-height: 40px;
-  padding: 0 calc(10px + var(--btn-cut)) 0 10px;
-  gap: 5px;
-  font-size: 14px;
+  min-height: 43px;
+  padding: 0 calc(12px + var(--btn-cut)) 0 12px;
+  gap: 6px;
+  font-size: 16px;
   font-weight: 700;
   color: var(--ef-ink);
 }
@@ -996,62 +996,71 @@ body {
 
 /* Game HUD Typography */
 .hud-layer {
-  grid-template-columns: minmax(265px, 340px) 1fr minmax(260px, 330px);
+  grid-template-columns: minmax(295px, 385px) 1fr minmax(285px, 370px);
+}
+
+.hud-mission-row {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
 }
 
 .hud-mission-title {
-  font-size: 17px;
+  font-size: 19px;
 }
 
 .hud-mission-module {
-  font-size: 13px;
+  font-size: 14.5px;
+  max-width: 100%;
 }
 
 .hud-objective-pill {
-  font-size: 14px;
-  line-height: 1.42;
+  font-size: 15.5px;
+  line-height: 1.45;
+  padding: 7px 11px;
 }
 
 .hud-objective-tag {
-  font-size: 12px;
-}
-
-.hud-metric-head {
   font-size: 13px;
 }
 
+.hud-metric-head {
+  font-size: 14.5px;
+}
+
 .hud-metric-status {
-  font-size: 11.5px;
+  font-size: 12.5px;
 }
 
 .hud-metric-val {
   font-family: var(--ef-font-ui);
   font-stretch: var(--ef-wide);
   font-variant-numeric: tabular-nums;
-  font-size: 18px;
+  font-size: 21px;
 }
 
 .hud-controls-chip {
-  font-size: 13.5px;
-  padding: 6px 12px;
+  font-size: 15px;
+  line-height: 1.42;
+  padding: 7px 13px;
 }
 
 .deck-slider-group {
-  font-size: 14px;
-  padding: 6px 12px;
+  font-size: 15.5px;
+  padding: 7px 13px;
 }
 
 .hud-bottom-right {
-  width: min(340px, 30vw);
+  width: min(360px, 32vw);
 }
 
 .science-toast-tag {
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .science-toast-text {
-  font-size: 14.5px;
-  line-height: 1.48;
+  font-size: 15.5px;
+  line-height: 1.5;
 }
 
 /* Modal Typography */
@@ -1236,51 +1245,57 @@ body {
   }
 
   .hud-layer {
-    grid-template-columns: minmax(245px, 315px) 1fr minmax(235px, 305px);
+    grid-template-columns: minmax(280px, 355px) 1fr minmax(270px, 345px);
   }
   .hud-mission-title {
-    font-size: 15px;
+    font-size: 17.5px;
   }
   .hud-mission-module {
-    font-size: 12px;
+    font-size: 13.5px;
   }
   .hud-level-btn {
-    height: 29px;
-    padding: 0 calc(6px + var(--btn-cut)) 0 6px;
-    font-size: 12.5px;
+    height: 33px;
+    padding: 0 calc(8px + var(--btn-cut)) 0 8px;
+    font-size: 14px;
   }
   .hud-objective-pill {
-    font-size: 12.5px;
+    font-size: 14.5px;
+    line-height: 1.42;
+    padding: 6px 10px;
   }
   .hud-objective-tag {
-    font-size: 11px;
+    font-size: 12.5px;
   }
   .hud-metric-head {
-    font-size: 11.5px;
+    font-size: 13.5px;
+  }
+  .hud-metric-status {
+    font-size: 12px;
   }
   .hud-metric-val {
-    font-size: 15.5px;
+    font-size: 18.5px;
   }
   .hud-btn {
-    height: 34px;
-    padding: 0 calc(9px + var(--btn-cut)) 0 9px;
-    font-size: 13px;
+    height: 37px;
+    padding: 0 calc(11px + var(--btn-cut)) 0 11px;
+    font-size: 14.5px;
   }
   .hud-controls-chip {
-    font-size: 12px;
-    padding: 4px 9px;
+    font-size: 13.5px;
+    line-height: 1.4;
+    padding: 6px 11px;
   }
   .deck-ctrl-btn {
-    min-height: 36px;
-    padding: 0 calc(10px + var(--btn-cut)) 0 10px;
-    font-size: 13px;
+    min-height: 39px;
+    padding: 0 calc(11px + var(--btn-cut)) 0 11px;
+    font-size: 14.5px;
   }
   .deck-slider-group {
-    font-size: 12.5px;
-    padding: 4px 9px;
+    font-size: 14px;
+    padding: 5px 11px;
   }
   .science-toast-text {
-    font-size: 13px;
+    font-size: 14.5px;
   }
 
   .modal-title-group h2 {
