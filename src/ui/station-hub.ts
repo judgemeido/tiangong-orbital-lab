@@ -56,6 +56,9 @@ export class StationHub {
   private readinessValEl!: HTMLElement;
   private starsValEl!: HTMLElement;
   private codexValEl!: HTMLElement;
+  private headerEl!: HTMLElement;
+  private deckEl!: HTMLElement;
+  private deckObserver?: ResizeObserver;
   private unsubscribeSave: () => void;
   private frameCleanups: (() => void)[] = [];
 
@@ -117,6 +120,7 @@ export class StationHub {
     this.readinessValEl = header.querySelector('[data-hub-readiness]')!;
     this.starsValEl = header.querySelector('[data-hub-stars]')!;
     this.codexValEl = header.querySelector('[data-hub-codex]')!;
+    this.headerEl = header;
     this.element.appendChild(header);
 
     // Interactive Holographic Chamfered Pins anchored around station perimeter
@@ -126,7 +130,6 @@ export class StationHub {
       const pin = document.createElement('button');
       pin.type = 'button';
       pin.className = 'hub-pin';
-      pin.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
       pin.style.setProperty('--pin-accent', meta.accent);
       pin.innerHTML = `
         <span class="hub-pin-badge">${GAME_ICONS[meta.id]}</span>
@@ -153,7 +156,6 @@ export class StationHub {
       const card = document.createElement('button');
       card.type = 'button';
       card.className = 'hub-card';
-      card.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
       card.style.setProperty('--card-accent', meta.accent);
       card.innerHTML = `
         <div class="hub-card-top">
@@ -178,7 +180,14 @@ export class StationHub {
       deck.appendChild(card);
       this.cardEls.set(meta.id, card);
     }
+    this.deckEl = deck;
     this.element.appendChild(deck);
+
+    this.deckObserver = new ResizeObserver(() => this.positionPins());
+    this.deckObserver.observe(deck);
+    document.fonts?.ready.then(() => {
+      if (this.element.isConnected) this.positionPins();
+    });
 
     this.positionPins();
     this.refreshStatus();
@@ -198,8 +207,12 @@ export class StationHub {
   private getStationTransform(w: number, h: number) {
     const ultraCompact = h <= 650;
     const compact = h <= 760 || w <= 1440;
-    const deckReserve = w <= 1120 ? h * 0.34 : ultraCompact ? 148 : compact ? 188 : 216;
-    const topReserve = ultraCompact ? 68 : compact ? 84 : 104;
+    const measuredDeck = this.deckEl?.offsetHeight ?? 0;
+    const measuredHeader = this.headerEl?.offsetHeight ?? 0;
+    const baseDeck = w <= 1120 ? h * 0.34 : ultraCompact ? 164 : compact ? 214 : 246;
+    const deckReserve = measuredDeck > 0 ? Math.max(baseDeck, measuredDeck + 28) : baseDeck;
+    const baseTop = ultraCompact ? 68 : compact ? 84 : 104;
+    const topReserve = measuredHeader > 0 ? Math.max(baseTop, measuredHeader + 22) : baseTop;
     const availH = Math.max(180, h - topReserve - deckReserve);
     const cx = w * 0.5;
     const cy = topReserve + availH * 0.49;
@@ -212,8 +225,8 @@ export class StationHub {
     const { width, height } = this.canvasHandle.getSize();
     const { cx, cy, scale, topReserve, deckReserve } = this.getStationTransform(width, height);
     const padX = Math.min(84, width * 0.14);
-    const minY = topReserve + 20;
-    const maxY = Math.max(minY + 40, height - deckReserve - 20);
+    const minY = topReserve + 22;
+    const maxY = Math.max(minY + 40, height - deckReserve - 24);
 
     for (const meta of this.metas) {
       const pin = this.pinEls.get(meta.id);
@@ -453,6 +466,7 @@ export class StationHub {
 
   destroy(): void {
     cancelAnimationFrame(this.rafId);
+    this.deckObserver?.disconnect();
     this.frameCleanups.forEach((fn) => fn());
     this.frameCleanups = [];
     this.unsubscribeSave();

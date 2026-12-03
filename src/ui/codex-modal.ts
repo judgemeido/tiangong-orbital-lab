@@ -40,7 +40,6 @@ export function buildCodexModal(
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.className = 'modal-close';
-  closeBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
   closeBtn.setAttribute('aria-label', '关闭科普档案');
   closeBtn.innerHTML = `<span class="ui-svg-icon">${UI_ICONS.close}</span>`;
   closeBtn.addEventListener('click', () => {
@@ -102,7 +101,6 @@ export function buildCodexModal(
         const unlockBtn = document.createElement('button');
         unlockBtn.type = 'button';
         unlockBtn.className = 'btn-secondary';
-        unlockBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
         unlockBtn.style.alignSelf = 'flex-start';
         unlockBtn.textContent = '提前解锁阅读';
         unlockBtn.addEventListener('click', () => {
@@ -121,7 +119,6 @@ export function buildCodexModal(
     const allTab = document.createElement('button');
     allTab.type = 'button';
     allTab.className = `codex-tab${currentFilter === 'all' ? ' is-active' : ''}`;
-    allTab.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
     allTab.textContent = `全部 (24)`;
     allTab.addEventListener('click', () => {
       audio.playClick();
@@ -135,7 +132,6 @@ export function buildCodexModal(
       const t = document.createElement('button');
       t.type = 'button';
       t.className = `codex-tab${currentFilter === m.id ? ' is-active' : ''}`;
-      t.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
       t.textContent = `${m.number} ${m.shortTitle}`;
       t.addEventListener('click', () => {
         audio.playClick();
@@ -159,7 +155,6 @@ export function buildCodexModal(
   const doneBtn = document.createElement('button');
   doneBtn.type = 'button';
   doneBtn.className = 'btn-primary';
-  doneBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
   doneBtn.textContent = '返回轨道任务 (Esc)';
   doneBtn.addEventListener('click', () => {
     audio.playClick();

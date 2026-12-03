@@ -1,0 +1,1301 @@
+/* ==========================================================================
+   Endfield UI — Industrial Button Redraw & Enlarged Typography Override
+   Variant Card:
+     Page Type : Console (Dark Orbital Control Deck over 2D/3D Canvas)
+     Variant   : standard dark (accent=yellow #FFFA00, paper=neutral,
+                 cut=standard, ground=plain, density=roomy, motion=full)
+   ========================================================================== */
+
+@font-face {
+  font-family: 'Saira';
+  src: url('../assets/fonts/Saira.ttf') format('truetype');
+  font-weight: 100 900;
+  font-stretch: 50% 125%;
+  font-display: swap;
+}
+
+:root {
+  --ef-paper: #191919;
+  --ef-panel: #222222;
+  --ef-ink: #ededed;
+  --ef-ink-2: #a3a3a3;
+  --ef-rule: #3a3a3a;
+  --ef-chip: #2b2b2b;
+  --ef-signal: #fffa00;
+  --ef-on-signal: #161616;
+  --ef-trace: var(--ef-signal);
+  --ef-danger: #ff8a7a;
+  --ef-danger-fill: #b3261e;
+
+  --ef-cut-k: 1;
+  --ef-cut: calc(7px * var(--ef-cut-k));
+  --ef-btn-cut: calc(8px * var(--ef-cut-k));
+
+  --ef-ease: cubic-bezier(0.2, 0.7, 0.1, 1);
+  --ef-snap: cubic-bezier(0.16, 1, 0.3, 1);
+  --ef-mech: cubic-bezier(0.7, 0, 0.2, 1);
+
+  --ef-font-ui: 'Saira', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --ef-wide: 112%;
+  --ef-wider: 125%;
+
+  --font-display: var(--ef-font-ui);
+  --focus-ring: var(--ef-signal);
+  --dock-height: 64px;
+}
+
+@media (max-width: 1480px), (max-height: 800px) {
+  :root {
+    --dock-height: 54px;
+  }
+}
+
+html,
+body {
+  font-size: 16px;
+}
+
+/* ==========================================================================
+   1. Shared Endfield Cut-Corner & Mechanical Wipe Button System
+   ========================================================================== */
+
+@keyframes ef-edge {
+  0% {
+    transform: none;
+    opacity: 1;
+  }
+  90% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+}
+
+.dock-brand,
+.dock-pill,
+.dock-icon-btn,
+.hub-pin,
+.hub-card,
+.hud-level-btn,
+.hud-btn,
+.deck-ctrl-btn,
+.btn-primary,
+.btn-gold,
+.btn-secondary,
+.codex-tab,
+.modal-close {
+  --btn-cut: var(--ef-btn-cut);
+  --fill: #2a2a2a;
+  --wipe: var(--ef-signal);
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: 0;
+  box-shadow: none;
+  text-shadow: none;
+  clip-path: none;
+  background: var(--fill);
+  border: 1px solid var(--ef-rule);
+  color: var(--ef-ink);
+  font-family: var(--ef-font-ui);
+  font-weight: 700;
+  -webkit-mask: linear-gradient(
+    -45deg,
+    transparent var(--btn-cut),
+    #000 calc(var(--btn-cut) + 0.5px)
+  );
+  mask: linear-gradient(
+    -45deg,
+    transparent var(--btn-cut),
+    #000 calc(var(--btn-cut) + 0.5px)
+  );
+  transition:
+    color 0.12s 0.06s,
+    border-color 0.15s var(--ef-ease),
+    background-color 0.15s var(--ef-ease),
+    transform 0.1s var(--ef-mech);
+}
+
+:is(
+  .dock-brand,
+  .dock-pill,
+  .dock-icon-btn,
+  .hub-pin,
+  .hub-card,
+  .hud-level-btn,
+  .hud-btn,
+  .deck-ctrl-btn,
+  .btn-primary,
+  .btn-gold,
+  .btn-secondary,
+  .codex-tab,
+  .modal-close
+)::before,
+:is(
+  .dock-brand,
+  .dock-pill,
+  .dock-icon-btn,
+  .hub-pin,
+  .hub-card,
+  .hud-level-btn,
+  .hud-btn,
+  .deck-ctrl-btn,
+  .btn-primary,
+  .btn-gold,
+  .btn-secondary,
+  .codex-tab,
+  .modal-close
+)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: auto;
+  height: auto;
+  opacity: 1;
+  pointer-events: none;
+  transform: translateX(-101%);
+  transition: transform 0.28s var(--ef-mech);
+}
+
+:is(
+  .dock-brand,
+  .dock-pill,
+  .dock-icon-btn,
+  .hub-pin,
+  .hub-card,
+  .hud-level-btn,
+  .hud-btn,
+  .deck-ctrl-btn,
+  .btn-primary,
+  .btn-gold,
+  .btn-secondary,
+  .codex-tab,
+  .modal-close
+)::before {
+  z-index: -1;
+  background: var(--wipe);
+}
+
+:is(
+  .dock-brand,
+  .dock-pill,
+  .dock-icon-btn,
+  .hub-pin,
+  .hub-card,
+  .hud-level-btn,
+  .hud-btn,
+  .deck-ctrl-btn,
+  .btn-primary,
+  .btn-gold,
+  .btn-secondary,
+  .codex-tab,
+  .modal-close
+)::after {
+  z-index: 0;
+  background: linear-gradient(var(--ef-on-signal), var(--ef-on-signal)) left / 3px 100% no-repeat;
+  opacity: 0;
+}
+
+:is(
+  .dock-brand,
+  .dock-pill,
+  .dock-icon-btn,
+  .hub-pin,
+  .hub-card,
+  .hud-level-btn,
+  .hud-btn,
+  .deck-ctrl-btn,
+  .btn-primary,
+  .btn-gold,
+  .btn-secondary,
+  .codex-tab,
+  .modal-close
+):focus-visible {
+  outline: 2px solid var(--btn-accent-border, var(--ef-signal)) !important;
+  outline-offset: -3px;
+}
+
+/* Hover / Focus Mechanical Wipe (Zero layout shift / hitbox stays rock-solid) */
+:is(
+  .dock-brand,
+  .dock-pill,
+  .dock-icon-btn,
+  .hub-pin,
+  .hub-card,
+  .hud-level-btn,
+  .hud-btn,
+  .deck-ctrl-btn,
+  .btn-primary,
+  .btn-gold,
+  .btn-secondary,
+  .codex-tab,
+  .modal-close
+):is(:hover, :focus-visible):not(:disabled) {
+  border-color: var(--btn-accent-border, var(--ef-signal));
+  color: var(--ef-on-signal);
+}
+
+:is(
+  .dock-brand,
+  .dock-pill,
+  .dock-icon-btn,
+  .hub-card,
+  .hud-level-btn,
+  .hud-btn,
+  .deck-ctrl-btn,
+  .btn-primary,
+  .btn-gold,
+  .btn-secondary,
+  .codex-tab,
+  .modal-close
+):is(:hover, :focus-visible):not(:disabled) {
+  transform: none;
+}
+
+:is(
+  .dock-brand,
+  .dock-pill,
+  .dock-icon-btn,
+  .hub-pin,
+  .hub-card,
+  .hud-level-btn,
+  .hud-btn,
+  .deck-ctrl-btn,
+  .btn-primary,
+  .btn-gold,
+  .btn-secondary,
+  .codex-tab,
+  .modal-close
+):is(:hover, :focus-visible):not(:disabled)::before {
+  transform: none;
+}
+
+:is(
+  .dock-brand,
+  .dock-pill,
+  .dock-icon-btn,
+  .hub-pin,
+  .hub-card,
+  .hud-level-btn,
+  .hud-btn,
+  .deck-ctrl-btn,
+  .btn-primary,
+  .btn-gold,
+  .btn-secondary,
+  .codex-tab,
+  .modal-close
+):hover:not(:disabled)::after {
+  animation: ef-edge 0.3s var(--ef-mech);
+}
+
+:is(
+  .dock-brand,
+  .dock-pill,
+  .dock-icon-btn,
+  .hub-card,
+  .hud-level-btn,
+  .hud-btn,
+  .deck-ctrl-btn,
+  .btn-primary,
+  .btn-gold,
+  .btn-secondary,
+  .codex-tab,
+  .modal-close
+):active:not(:disabled) {
+  transform: none;
+  filter: brightness(0.9);
+}
+
+:is(
+  .dock-brand,
+  .dock-pill,
+  .dock-icon-btn,
+  .hub-pin,
+  .hub-card,
+  .hud-level-btn,
+  .hud-btn,
+  .deck-ctrl-btn,
+  .btn-primary,
+  .btn-gold,
+  .btn-secondary,
+  .codex-tab,
+  .modal-close
+):disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+/* ==========================================================================
+   2. Button Variants, Active States & Contrast Enforcement
+   ========================================================================== */
+
+/* Top Dock: Brand */
+.quick-dock {
+  gap: 5px;
+}
+
+.dock-modules {
+  gap: 4px;
+}
+
+.dock-brand {
+  --btn-cut: var(--ef-btn-cut);
+  --fill: #222222;
+  background: var(--fill);
+  height: 44px;
+  padding: 0 calc(11px + var(--btn-cut)) 0 8px;
+}
+
+.dock-brand-emblem {
+  width: 28px;
+  height: 28px;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%);
+  transition: background-color 0.15s var(--ef-ease), color 0.15s var(--ef-ease);
+}
+
+.dock-brand-title {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--ef-ink);
+}
+
+.dock-brand-sub {
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wider);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--ef-ink-2);
+}
+
+.dock-brand.is-active {
+  --fill: var(--ef-signal);
+  background: var(--fill);
+  border-color: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.dock-brand:is(:hover, :focus-visible, .is-active) .dock-brand-emblem {
+  background: var(--ef-on-signal);
+  color: var(--ef-signal);
+}
+
+.dock-brand:is(:hover, :focus-visible, .is-active) .dock-brand-title {
+  color: var(--ef-on-signal);
+}
+
+.dock-brand:is(:hover, :focus-visible, .is-active) .dock-brand-sub {
+  color: #2a2a2a;
+}
+
+/* Top Dock: Module Switcher Pills (Balanced with per-module colors) */
+.dock-pill {
+  --btn-cut: var(--ef-cut);
+  --pill-tone: color-mix(in srgb, var(--pill-accent, var(--ef-signal)) 88%, #ffffff);
+  --wipe: var(--pill-tone);
+  --btn-accent-border: var(--pill-accent, var(--ef-signal));
+  --fill: #23252a;
+  background: var(--fill);
+  border: 1px solid #383b42;
+  border-left: 3px solid var(--pill-accent, var(--ef-signal));
+  height: 40px;
+  padding: 0 calc(7px + var(--btn-cut)) 0 8px;
+  gap: 4px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ef-ink);
+}
+
+.dock-pill-led {
+  width: 6px;
+  height: 6px;
+  border-radius: 0;
+  background: #555555;
+  box-shadow: none;
+}
+
+.dock-pill-led.is-cleared {
+  background: #22d37a;
+  box-shadow: none;
+}
+
+.dock-pill-num {
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wide);
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--pill-accent, var(--ef-ink-2));
+}
+
+.dock-pill-stars {
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wide);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fbbf24;
+}
+
+.dock-pill.is-active {
+  --fill: var(--pill-tone);
+  background: var(--fill);
+  border-color: var(--pill-accent, var(--ef-signal));
+  color: var(--ef-on-signal);
+}
+
+.dock-pill:is(:hover, :focus-visible, .is-active) {
+  color: var(--ef-on-signal);
+}
+
+.dock-pill:is(:hover, :focus-visible, .is-active) .dock-pill-icon,
+.dock-pill:is(:hover, :focus-visible, .is-active) .dock-pill-num,
+.dock-pill:is(:hover, :focus-visible, .is-active) .dock-pill-stars,
+.dock-pill:is(:hover, :focus-visible, .is-active) span {
+  color: var(--ef-on-signal);
+}
+
+.dock-pill:is(:hover, :focus-visible, .is-active) .dock-pill-led {
+  outline: 1px solid var(--ef-on-signal);
+}
+
+/* Top Dock: Action Buttons */
+.dock-icon-btn {
+  --btn-cut: var(--ef-btn-cut);
+  --fill: #262626;
+  background: var(--fill);
+  height: 40px;
+  min-width: 40px;
+  padding: 0 calc(8px + var(--btn-cut)) 0 9px;
+  gap: 5px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ef-ink);
+}
+
+.dock-icon-btn.is-accent {
+  --fill: #262626;
+  background: var(--fill);
+  border-left: 3px solid var(--ef-signal);
+  color: var(--ef-ink);
+}
+
+.dock-icon-btn:is(:hover, :focus-visible) {
+  color: var(--ef-on-signal);
+}
+
+.dock-icon-btn:is(:hover, :focus-visible) * {
+  color: var(--ef-on-signal);
+}
+
+.dock-key-hint {
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wide);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+/* Station Hub: Perimeter Callout Pins (Stationary hitbox + Per-module color balance) */
+.hub-pin {
+  position: absolute;
+  --btn-cut: var(--ef-cut);
+  --pin-tone: color-mix(in srgb, var(--pin-accent, var(--ef-signal)) 88%, #ffffff);
+  --wipe: var(--pin-tone);
+  --btn-accent-border: var(--pin-accent, var(--ef-signal));
+  --fill: rgba(22, 24, 28, 0.94);
+  background: var(--fill);
+  gap: 8px;
+  padding: 6px calc(12px + var(--btn-cut)) 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--pin-accent, var(--ef-signal)) 45%, #3a3d45);
+  color: var(--ef-ink);
+  transform: translate(-50%, -50%);
+}
+
+.hub-pin-badge {
+  width: 26px;
+  height: 26px;
+  border-radius: 0;
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%);
+  background: var(--pin-tone);
+  color: var(--ef-on-signal);
+  transition: background-color 0.15s var(--ef-ease), color 0.15s var(--ef-ease);
+}
+
+.hub-pin-title {
+  font-family: var(--ef-font-ui);
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--ef-ink);
+}
+
+.hub-pin-stars {
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wide);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #fbbf24;
+}
+
+.hub-pin:is(:hover, :focus-visible, .is-highlighted) {
+  --fill: var(--pin-tone);
+  background: var(--fill);
+  border-color: var(--pin-accent, var(--ef-signal));
+  color: var(--ef-on-signal);
+  transform: translate(-50%, -50%) !important;
+  z-index: 16;
+}
+
+.hub-pin:is(:hover, :focus-visible, .is-highlighted)::before {
+  transform: none;
+}
+
+.hub-pin:is(:hover, :focus-visible, .is-highlighted) .hub-pin-badge {
+  background: var(--ef-on-signal);
+  color: var(--pin-tone);
+}
+
+.hub-pin:is(:hover, :focus-visible, .is-highlighted) .hub-pin-title,
+.hub-pin:is(:hover, :focus-visible, .is-highlighted) .hub-pin-stars,
+.hub-pin:is(:hover, :focus-visible, .is-highlighted) span {
+  color: var(--ef-on-signal);
+}
+
+.hub-pin:active:not(:disabled) {
+  transform: translate(-50%, -50%) !important;
+  filter: brightness(0.9);
+}
+
+/* Station Hub: Bottom 8-Mission Cards (Stationary hitbox + Per-module color balance) */
+.hub-card {
+  --btn-cut: calc(12px * var(--ef-cut-k));
+  --card-tone: color-mix(in srgb, var(--card-accent, var(--ef-signal)) 88%, #ffffff);
+  --wipe: var(--card-tone);
+  --btn-accent-border: var(--card-accent, var(--ef-signal));
+  --fill: rgba(22, 24, 28, 0.95);
+  background: var(--fill);
+  padding: 11px calc(14px + var(--btn-cut)) 11px 14px;
+  gap: 4px;
+  border: 1px solid color-mix(in srgb, var(--card-accent, var(--ef-rule)) 32%, #34373e);
+  border-top: 3px solid var(--card-accent, var(--ef-ink));
+}
+
+.hub-card-code {
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wide);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: color-mix(in srgb, var(--card-accent, var(--ef-signal)) 92%, #ffffff);
+}
+
+.hub-card-genre {
+  border-radius: 0;
+  background: #262930;
+  border: 1px solid color-mix(in srgb, var(--card-accent, var(--ef-rule)) 30%, #444444);
+  color: #d8dde6;
+  font-family: var(--ef-font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 1px 8px;
+}
+
+.hub-card-name {
+  font-family: var(--ef-font-ui);
+  font-size: 17px;
+  font-weight: 800;
+  color: #f0f3f8;
+}
+
+.hub-card-tagline {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #b4bcc8;
+}
+
+.hub-card-foot {
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wide);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #96a0b0;
+  margin-top: 2px;
+}
+
+.hub-card-stars {
+  color: #fbbf24;
+}
+
+.hub-card:is(:hover, :focus-visible, .is-highlighted) {
+  --fill: var(--card-tone);
+  background: var(--fill);
+  border-color: var(--card-accent, var(--ef-signal));
+  border-top-color: var(--ef-on-signal);
+  color: var(--ef-on-signal);
+  transform: none !important;
+}
+
+.hub-card:is(:hover, :focus-visible, .is-highlighted)::before {
+  transform: none;
+}
+
+.hub-card:is(:hover, :focus-visible, .is-highlighted) .hub-card-code,
+.hub-card:is(:hover, :focus-visible, .is-highlighted) .hub-card-name,
+.hub-card:is(:hover, :focus-visible, .is-highlighted) .hub-card-stars,
+.hub-card:is(:hover, :focus-visible, .is-highlighted) .hub-card-stars span,
+.hub-card:is(:hover, :focus-visible, .is-highlighted) .ui-svg-icon {
+  color: var(--ef-on-signal) !important;
+}
+
+.hub-card:is(:hover, :focus-visible, .is-highlighted) .hub-card-tagline,
+.hub-card:is(:hover, :focus-visible, .is-highlighted) .hub-card-foot {
+  color: #22252a;
+}
+
+.hub-card:is(:hover, :focus-visible, .is-highlighted) .hub-card-genre {
+  background: var(--ef-on-signal);
+  border-color: var(--ef-on-signal);
+  color: var(--card-tone);
+}
+
+/* Game HUD: Level Switcher Buttons */
+.hud-level-btn {
+  --btn-cut: var(--ef-cut);
+  --fill: #262626;
+  height: 34px;
+  padding: 0 calc(8px + var(--btn-cut)) 0 8px;
+  gap: 5px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ef-ink);
+}
+
+.hud-level-stars {
+  color: var(--ef-signal);
+}
+
+.hud-level-btn.is-active {
+  --fill: var(--ef-signal);
+  border-color: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.hud-level-btn:is(:hover, :focus-visible, .is-active),
+.hud-level-btn:is(:hover, :focus-visible, .is-active) span,
+.hud-level-btn:is(:hover, :focus-visible, .is-active) .hud-level-stars {
+  color: var(--ef-on-signal);
+}
+
+/* Game HUD: Bottom-Left Action Toolbar Buttons */
+.hud-btn {
+  --btn-cut: var(--ef-btn-cut);
+  --fill: #262626;
+  height: 40px;
+  padding: 0 calc(12px + var(--btn-cut)) 0 12px;
+  gap: 6px;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ef-ink);
+}
+
+.hud-btn.is-toggled {
+  --fill: var(--ef-signal);
+  border-color: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.hud-btn:is(:hover, :focus-visible, .is-toggled),
+.hud-btn:is(:hover, :focus-visible, .is-toggled) * {
+  color: var(--ef-on-signal);
+}
+
+/* Game HUD: Bottom-Center Tactile Control Deck Buttons */
+.hud-tactile-deck {
+  gap: 6px;
+  padding: 7px 10px;
+}
+
+.deck-ctrl-btn {
+  --btn-cut: var(--ef-btn-cut);
+  --fill: #282828;
+  background: var(--fill);
+  min-height: 40px;
+  padding: 0 calc(10px + var(--btn-cut)) 0 10px;
+  gap: 5px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ef-ink);
+}
+
+.deck-ctrl-btn:hover {
+  background: var(--fill);
+}
+
+.deck-ctrl-btn.is-active {
+  --fill: var(--ef-signal);
+  background: var(--fill);
+  border-color: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.deck-ctrl-btn.is-active:active:not(:disabled) {
+  transform: none;
+  filter: brightness(0.9);
+}
+
+.deck-ctrl-btn:is(:hover, :focus-visible, .is-active):not(.is-danger),
+.deck-ctrl-btn:is(:hover, :focus-visible, .is-active):not(.is-danger) * {
+  color: var(--ef-on-signal);
+}
+
+/* Primary Action on Deck (.is-gold -> .ef-btn.go) */
+.deck-ctrl-btn.is-gold {
+  --fill: #ededed;
+  --wipe: var(--ef-signal);
+  background: var(--fill);
+  border-color: #ededed;
+  color: #161616;
+}
+
+.deck-ctrl-btn.is-gold:hover {
+  background: var(--fill);
+  border-color: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.deck-ctrl-btn.is-gold.is-active {
+  --fill: var(--ef-signal);
+  background: var(--fill);
+  border-color: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+/* Danger Action on Deck (Delete / Abort / Retrograde Hazard) */
+.deck-ctrl-btn.is-danger {
+  --fill: #2a1a1a;
+  --wipe: var(--ef-danger-fill);
+  background: var(--fill);
+  border-color: rgba(255, 138, 122, 0.45);
+  border-left: 3px solid var(--ef-danger);
+  color: var(--ef-danger);
+}
+
+.deck-ctrl-btn.is-danger:hover {
+  background: var(--fill);
+}
+
+.deck-ctrl-btn.is-danger:is(:hover, :focus-visible):not(:disabled) {
+  border-color: var(--ef-danger-fill);
+  color: #ffffff;
+}
+
+.deck-ctrl-btn.is-danger:is(:hover, :focus-visible):not(:disabled) * {
+  color: #ffffff;
+}
+
+.deck-ctrl-btn.is-danger::after {
+  background: linear-gradient(#ffffff, #ffffff) left / 3px 100% no-repeat;
+}
+
+/* Modal Action Buttons */
+.btn-primary,
+.btn-gold,
+.btn-secondary {
+  --btn-cut: var(--ef-btn-cut);
+  min-height: 44px;
+  padding: 0 calc(18px + var(--btn-cut)) 0 16px;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+.btn-primary {
+  --fill: #ededed;
+  --wipe: var(--ef-signal);
+  border-color: #ededed;
+  color: #161616;
+}
+
+.btn-primary:is(:hover, :focus-visible),
+.btn-primary:is(:hover, :focus-visible) * {
+  border-color: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.btn-gold {
+  --fill: var(--ef-signal);
+  --wipe: #e5e000;
+  border-color: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.btn-gold:is(:hover, :focus-visible),
+.btn-gold:is(:hover, :focus-visible) * {
+  border-color: #e5e000;
+  color: var(--ef-on-signal);
+}
+
+.btn-secondary {
+  --fill: #2b2b2b;
+  --wipe: var(--ef-signal);
+  border-color: #464646;
+  color: var(--ef-ink);
+}
+
+.btn-secondary:is(:hover, :focus-visible),
+.btn-secondary:is(:hover, :focus-visible) * {
+  border-color: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+/* Codex Tabs */
+.codex-tab {
+  --btn-cut: var(--ef-cut);
+  --fill: #262626;
+  padding: 6px calc(11px + var(--btn-cut)) 6px 11px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ef-ink);
+}
+
+.codex-tab.is-active {
+  --fill: var(--ef-signal);
+  border-color: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.codex-tab:is(:hover, :focus-visible, .is-active) {
+  color: var(--ef-on-signal);
+}
+
+/* Modal Close Button (Non-danger, Endfield yellow wipe) */
+.modal-close {
+  --btn-cut: calc(6px * var(--ef-cut-k));
+  --fill: #2a2a2a;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  color: var(--ef-ink);
+}
+
+.modal-close:is(:hover, :focus-visible),
+.modal-close:is(:hover, :focus-visible) * {
+  border-color: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+/* Touch Devices: Primary actions rest in yellow since hover does not exist */
+@media (hover: none) {
+  .btn-primary,
+  .deck-ctrl-btn.is-gold {
+    --fill: var(--ef-signal);
+    --wipe: #e5e000;
+    border-color: var(--ef-signal);
+    color: var(--ef-on-signal);
+  }
+}
+
+/* Reduced Motion: Disable mechanical wipes & sweep animations */
+@media (prefers-reduced-motion: reduce) {
+  :is(
+    .dock-brand,
+    .dock-pill,
+    .dock-icon-btn,
+    .hub-pin,
+    .hub-card,
+    .hud-level-btn,
+    .hud-btn,
+    .deck-ctrl-btn,
+    .btn-primary,
+    .btn-gold,
+    .btn-secondary,
+    .codex-tab,
+    .modal-close
+  ),
+  :is(
+    .dock-brand,
+    .dock-pill,
+    .dock-icon-btn,
+    .hub-pin,
+    .hub-card,
+    .hud-level-btn,
+    .hud-btn,
+    .deck-ctrl-btn,
+    .btn-primary,
+    .btn-gold,
+    .btn-secondary,
+    .codex-tab,
+    .modal-close
+  )::before,
+  :is(
+    .dock-brand,
+    .dock-pill,
+    .dock-icon-btn,
+    .hub-pin,
+    .hub-card,
+    .hud-level-btn,
+    .hud-btn,
+    .deck-ctrl-btn,
+    .btn-primary,
+    .btn-gold,
+    .btn-secondary,
+    .codex-tab,
+    .modal-close
+  )::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+/* ==========================================================================
+   3. Global Enlarged Typography & Comfortable Container Sizing
+   ========================================================================== */
+
+/* Top Dock Non-Button Chip */
+.dock-stat-chip {
+  height: 40px;
+  padding: 0 11px;
+  font-size: 14px;
+}
+
+/* Station Hub Typography */
+.hub-hero-badge {
+  max-width: 540px;
+}
+
+.hub-hero-eyebrow {
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wider);
+  font-size: 12.5px;
+}
+
+.hub-hero-title {
+  font-size: 24px;
+}
+
+.hub-hero-desc {
+  font-size: 14.5px;
+  line-height: 1.48;
+}
+
+.hub-tele-label {
+  font-size: 13px;
+}
+
+.hub-tele-value {
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wide);
+  font-variant-numeric: tabular-nums;
+  font-size: 21px;
+}
+
+/* Game HUD Typography */
+.hud-layer {
+  grid-template-columns: minmax(265px, 340px) 1fr minmax(260px, 330px);
+}
+
+.hud-mission-title {
+  font-size: 17px;
+}
+
+.hud-mission-module {
+  font-size: 13px;
+}
+
+.hud-objective-pill {
+  font-size: 14px;
+  line-height: 1.42;
+}
+
+.hud-objective-tag {
+  font-size: 12px;
+}
+
+.hud-metric-head {
+  font-size: 13px;
+}
+
+.hud-metric-status {
+  font-size: 11.5px;
+}
+
+.hud-metric-val {
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wide);
+  font-variant-numeric: tabular-nums;
+  font-size: 18px;
+}
+
+.hud-controls-chip {
+  font-size: 13.5px;
+  padding: 6px 12px;
+}
+
+.deck-slider-group {
+  font-size: 14px;
+  padding: 6px 12px;
+}
+
+.hud-bottom-right {
+  width: min(340px, 30vw);
+}
+
+.science-toast-tag {
+  font-size: 12px;
+}
+
+.science-toast-text {
+  font-size: 14.5px;
+  line-height: 1.48;
+}
+
+/* Modal Typography */
+.modal-title-group h2 {
+  font-size: 23px;
+}
+
+.modal-title-group p {
+  font-size: 15px;
+}
+
+.briefing-step-num {
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wider);
+  font-size: 12.5px;
+}
+
+.briefing-step-card h3 {
+  font-size: 17px;
+}
+
+.briefing-step-card p {
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+.result-metric-row {
+  font-size: 15px;
+}
+
+.result-science-label {
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wider);
+  font-size: 12.5px;
+}
+
+.result-science-title {
+  font-size: 19px;
+}
+
+.result-compare-block {
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+
+.codex-card-title {
+  font-size: 17px;
+}
+
+.codex-card-badge {
+  font-size: 12.5px;
+}
+
+.codex-card-param {
+  font-size: 13.5px;
+}
+
+.codex-summary {
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.codex-link-box {
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+/* ==========================================================================
+   4. Responsive Compact Laptop Breakpoint (1366x768 / 1280x720)
+   ========================================================================== */
+
+@media (max-width: 1680px) {
+  .dock-brand-sub,
+  .dock-pill-led,
+  .dock-pill-icon,
+  .dock-icon-btn .dock-key-hint {
+    display: none;
+  }
+  .dock-modules {
+    gap: 3px;
+  }
+  .dock-pill {
+    padding: 0 calc(5px + var(--btn-cut)) 0 6px;
+    font-size: 13px;
+  }
+  .dock-stat-chip {
+    padding: 0 8px;
+    font-size: 13px;
+  }
+  .dock-icon-btn {
+    padding: 0 calc(7px + var(--btn-cut)) 0 8px;
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 1480px), (max-height: 800px) {
+  .dock-brand {
+    height: 38px;
+    padding: 0 calc(11px + var(--btn-cut)) 0 8px;
+  }
+  .dock-brand-emblem {
+    width: 24px;
+    height: 24px;
+  }
+  .dock-brand-title {
+    font-size: 14.5px;
+  }
+
+  .dock-pill {
+    height: 35px;
+    padding: 0 calc(8px + var(--btn-cut)) 0 8px;
+    font-size: 13px;
+  }
+  .dock-pill-num {
+    font-size: 11.5px;
+  }
+  .dock-pill-stars {
+    font-size: 11px;
+  }
+
+  .dock-stat-chip,
+  .dock-icon-btn {
+    height: 35px;
+    min-width: 35px;
+    font-size: 13px;
+  }
+  .dock-icon-btn {
+    padding: 0 calc(8px + var(--btn-cut)) 0 9px;
+  }
+
+  .hub-hero-badge {
+    max-width: 490px;
+  }
+  .hub-hero-eyebrow {
+    font-size: 11.5px;
+  }
+  .hub-hero-title {
+    font-size: 20px;
+  }
+  .hub-hero-desc {
+    font-size: 13px;
+  }
+  .hub-tele-label {
+    font-size: 12px;
+  }
+  .hub-tele-value {
+    font-size: 18px;
+  }
+
+  .hub-pin {
+    padding: 5px calc(9px + var(--btn-cut)) 5px 6px;
+  }
+  .hub-pin-badge {
+    width: 22px;
+    height: 22px;
+  }
+  .hub-pin-title {
+    font-size: 13.5px;
+  }
+  .hub-pin-stars {
+    font-size: 11.5px;
+  }
+
+  .hub-card {
+    padding: 8px calc(11px + var(--btn-cut)) 8px 11px;
+    gap: 3px;
+  }
+  .hub-card-code {
+    font-size: 11.5px;
+  }
+  .hub-card-genre {
+    font-size: 11px;
+  }
+  .hub-card-name {
+    font-size: 15px;
+  }
+  .hub-card-tagline {
+    font-size: 12.5px;
+  }
+  .hub-card-foot {
+    font-size: 11.5px;
+  }
+
+  .hud-layer {
+    grid-template-columns: minmax(245px, 315px) 1fr minmax(235px, 305px);
+  }
+  .hud-mission-title {
+    font-size: 15px;
+  }
+  .hud-mission-module {
+    font-size: 12px;
+  }
+  .hud-level-btn {
+    height: 29px;
+    padding: 0 calc(6px + var(--btn-cut)) 0 6px;
+    font-size: 12.5px;
+  }
+  .hud-objective-pill {
+    font-size: 12.5px;
+  }
+  .hud-objective-tag {
+    font-size: 11px;
+  }
+  .hud-metric-head {
+    font-size: 11.5px;
+  }
+  .hud-metric-val {
+    font-size: 15.5px;
+  }
+  .hud-btn {
+    height: 34px;
+    padding: 0 calc(9px + var(--btn-cut)) 0 9px;
+    font-size: 13px;
+  }
+  .hud-controls-chip {
+    font-size: 12px;
+    padding: 4px 9px;
+  }
+  .deck-ctrl-btn {
+    min-height: 36px;
+    padding: 0 calc(10px + var(--btn-cut)) 0 10px;
+    font-size: 13px;
+  }
+  .deck-slider-group {
+    font-size: 12.5px;
+    padding: 4px 9px;
+  }
+  .science-toast-text {
+    font-size: 13px;
+  }
+
+  .modal-title-group h2 {
+    font-size: 20px;
+  }
+  .modal-title-group p {
+    font-size: 13.5px;
+  }
+  .btn-primary,
+  .btn-gold,
+  .btn-secondary {
+    min-height: 40px;
+    font-size: 14.5px;
+  }
+  .codex-tab {
+    font-size: 13px;
+  }
+}

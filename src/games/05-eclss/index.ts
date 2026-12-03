@@ -1,16 +1,11 @@
-import { drawFeitianAstronaut3D } from '../../core/aerospace-models';
 import {
   clamp,
-  drawVectorArrow,
+  dist,
   lerp,
   ParticleSystem,
   setupHiDPICanvas,
   StarfieldRenderer,
 } from '../../core/canvas-utils';
-import {
-  drawBakedBackdrop,
-  getMLIPattern,
-} from '../../core/materials';
 import type {
   GameHostAPI,
   GameInstance,
@@ -18,239 +13,222 @@ import type {
   GameModule,
   GameResult,
   MetricStatus,
-  ScienceComparison,
 } from '../../core/game-interface';
+import { isLowPerf } from '../../core/perf-profile';
 
-type UnitId = 'ogs' | 'cdra' | 'sabatier' | 'wrs';
+/**
+ * 05 — 北斗高精度定位 (BEIDOU GNSS PRECISION)
+ * Real-world satellite navigation game teaching trilateration, GDOP satellite geometry,
+ * nanosecond atomic clock bias calibration, urban canyon multipath interference,
+ * and dual-frequency (B1C + B2a) ionospheric correction.
+ * Built with taste-skill visual discipline:
+ * - Deep neutral obsidian cartographic backdrop (#070c12), crisp 1px contour & coordinate hairlines
+ * - Zero violet/lavender; emerald (#22c55e) lock geometry, sky (#38bdf8) orbit signals, amber (#f59e0b) error cues
+ * - Zero HUD overlap, crisp >=13px typography, tactile mouse + keyboard + wheel tuning
+ */
 
-interface UnitConfig {
-  id: UnitId;
-  name: string;
-  shortName: string;
-  enCode: string;
-  maxKw: number;
-  accent: string;
-  keyUp: string;
-  keyDown: string;
-  formula: string;
-}
-
-const UNITS: UnitConfig[] = [
-  {
-    id: 'ogs',
-    name: '电解制氧槽',
-    shortName: '制氧',
-    enCode: 'OGS',
-    maxKw: 36,
-    accent: '#22c55e',
-    keyUp: 'Q',
-    keyDown: 'A',
-    formula: '2H₂O → 2H₂ + O₂',
-  },
-  {
-    id: 'cdra',
-    name: 'CO₂ 分子筛',
-    shortName: '除碳',
-    enCode: 'CDRA',
-    maxKw: 33,
-    accent: '#f59e0b',
-    keyUp: 'W',
-    keyDown: 'S',
-    formula: 'Zeolite Ads. CO₂',
-  },
-  {
-    id: 'sabatier',
-    name: '萨巴蒂尔反应釜',
-    shortName: '萨巴',
-    enCode: 'SABATIER',
-    maxKw: 30,
-    accent: '#a855f7',
-    keyUp: 'E',
-    keyDown: 'D',
-    formula: 'CO₂ + 4H₂ → CH₄ + 2H₂O',
-  },
-  {
-    id: 'wrs',
-    name: '冷凝与水再生',
-    shortName: '水循',
-    enCode: 'WRS',
-    maxKw: 30,
-    accent: '#38bdf8',
-    keyUp: 'T',
-    keyDown: 'G',
-    formula: 'Vapor + VCD → H₂O',
-  },
-];
-
-const NOTCHES = [0, 1 / 3, 2 / 3, 1] as const;
-
-interface ExerciseWave {
-  start: number;
-  end: number;
-  multiplier: number;
+interface GnssSat {
+  id: string;
   label: string;
-}
-
-interface EclssLevelConfig {
-  duration: number;
-  crewCount: number;
-  baseMetabolism: number;
-  powerCapKw: number;
-  hasPowerCap: boolean;
-  sieveSatRate: number;
-  hasOverheat: boolean;
-  initialWater: number;
-  initialNotches: Record<UnitId, number>;
-  waves: ExerciseWave[];
-  codexId: string;
-}
-
-const LEVEL_CONFIGS: EclssLevelConfig[] = [
-  {
-    duration: 45,
-    crewCount: 3,
-    baseMetabolism: 1.0,
-    powerCapKw: 140,
-    hasPowerCap: false,
-    sieveSatRate: 0,
-    hasOverheat: false,
-    initialWater: 64,
-    initialNotches: { ogs: 2, cdra: 2, sabatier: 1, wrs: 2 },
-    waves: [],
-    codexId: 'eclss-electrolysis',
-  },
-  {
-    duration: 55,
-    crewCount: 3,
-    baseMetabolism: 1.05,
-    powerCapKw: 140,
-    hasPowerCap: false,
-    sieveSatRate: 0.048,
-    hasOverheat: false,
-    initialWater: 60,
-    initialNotches: { ogs: 2, cdra: 2, sabatier: 2, wrs: 2 },
-    waves: [
-      { start: 9, end: 21, multiplier: 1.78, label: '太空跑台有氧训练' },
-      { start: 29, end: 41, multiplier: 1.92, label: '高强度单车阻力训练' },
-      { start: 46, end: 52, multiplier: 1.62, label: '出舱前体能热身' },
-    ],
-    codexId: 'eclss-water-cycle',
-  },
-  {
-    duration: 65,
-    crewCount: 6,
-    baseMetabolism: 1.72,
-    powerCapKw: 100,
-    hasPowerCap: true,
-    sieveSatRate: 0.036,
-    hasOverheat: true,
-    initialWater: 58,
-    initialNotches: { ogs: 2, cdra: 2, sabatier: 2, wrs: 1 },
-    waves: [
-      { start: 14, end: 26, multiplier: 1.16, label: '乘组交接物资搬运' },
-      { start: 36, end: 50, multiplier: 1.22, label: '六人同步在轨作业峰值' },
-    ],
-    codexId: 'eclss-sabatier',
-  },
-];
-
-interface FlowPacket {
-  pipe: 'w2ogs' | 'ogs2hab' | 'ogs2sab' | 'hab2cdra' | 'cdra2sab' | 'sab2w' | 'hab2wrs' | 'wrs2w' | 'sab2vent';
-  t: number;
-  speed: number;
-  color: string;
-  rgb: string;
-  radius: number;
-}
-
-interface HitBox {
-  unit: UnitId;
+  orbitAngle: number; // radians around map center
+  orbitSpeed: number;
+  orbitRxFactor: number;
+  orbitRyFactor: number;
+  elevationDeg: number; // 18..82 deg
+  selected: boolean;
   x: number;
   y: number;
-  w: number;
-  h: number;
-  minusX: number;
-  minusY: number;
-  plusX: number;
-  plusY: number;
-  btnR: number;
-  actionRect?: { x: number; y: number; w: number; h: number; kind: 'regen' | 'cool' };
+  multipath: boolean;
+  ionoAffected: boolean;
+  multipathBiasPx: number;
+  ionoBiasPx: number;
+  reflectPt: { x: number; y: number } | null;
 }
 
-const SCIENCE_CARDS: Record<string, ScienceComparison> = {
-  'eclss-electrolysis': {
-    title: '电解水制氧与氧分压控制',
-    gameAction: '你通过实时调节 OGS 电解制氧槽与水循环的配合，把舱内氧分压稳定在了人类最舒适的 19.5–23.5 kPa 绿区。',
-    realStationFact: '地面运送高压氧气瓶极其昂贵，天宫核心舱利用再生纯水电解制氧（2H₂O → 2H₂ + O₂），在供氧的同时把副产氢气送入萨巴蒂尔反应釜回收成水。',
-    realData: '真实参数：舱内标准氧分压 19.5–23.5 kPa · 1 名航天员日耗 O₂ ≈ 0.84 kg',
-    codexId: 'eclss-electrolysis',
+interface BuildingFootprint {
+  nx: number; // 0..1 inside map rect
+  ny: number;
+  nw: number;
+  nh: number;
+  heightFloors: number;
+  label?: string;
+}
+
+interface IonoFront {
+  nx: number;
+  ny: number;
+  rxNorm: number;
+  ryNorm: number;
+  vx: number;
+}
+
+interface TargetMission {
+  title: string;
+  kind: 'hiker' | 'ship' | 'car' | 'drone';
+  nx: number; // 0.22..0.78 inside map rect
+  ny: number; // 0.24..0.76 inside map rect
+  vx: number;
+  vy: number;
+  initialClockBiasNs: number; // e.g., -180 .. +180 ns
+  maxPatience: number;
+  patience: number;
+}
+
+interface FloatingNote {
+  x: number;
+  y: number;
+  vy: number;
+  text: string;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
+interface LevelConfig {
+  targetFixes: number;
+  timeLimit: number;
+  satCount: number;
+  satSpeedScale: number;
+  hasBuildings: boolean;
+  hasIono: boolean;
+  movingTargets: boolean;
+  lockToleranceMeters: number; // required residual error to lock
+  gdopLimit: number;
+  mapStyle: 'mountain' | 'cbd' | 'coastal-metro';
+  missions: { title: string; kind: TargetMission['kind'] }[];
+}
+
+const LEVEL_CONFIGS: LevelConfig[] = [
+  {
+    targetFixes: 4,
+    timeLimit: 120,
+    satCount: 5,
+    satSpeedScale: 0.55,
+    hasBuildings: false,
+    hasIono: false,
+    movingTargets: false,
+    lockToleranceMeters: 2.8,
+    gdopLimit: 3.6,
+    mapStyle: 'mountain',
+    missions: [
+      { title: '山区登山求救信标', kind: 'hiker' },
+      { title: '浓雾进港货轮定位', kind: 'ship' },
+      { title: '林区科考队员定位', kind: 'hiker' },
+      { title: '急救无人机返航点', kind: 'drone' },
+    ],
   },
-  'eclss-water-cycle': {
-    title: '冷凝水与尿液蒸馏水循环再生',
-    gameAction: '面对太空健身导致的代谢峰值与分子筛饱和，你及时拉高水回收与除碳功率并完成滤芯再生，成功稳住了整个闭环。',
-    realStationFact: '失重下汗液与呼吸水汽由冷凝换热器捕集，尿液经真空旋转蒸馏与多级催化提纯后可重新饮用并用于电解制氧，大幅降低货运飞船补给负担。',
-    realData: '真实参数：天宫水资源综合回收率 > 95% · 分子筛需定期加热真空解吸再生',
-    codexId: 'eclss-water-cycle',
+  {
+    targetFixes: 5,
+    timeLimit: 130,
+    satCount: 6,
+    satSpeedScale: 0.78,
+    hasBuildings: true,
+    hasIono: false,
+    movingTargets: true,
+    lockToleranceMeters: 2.2,
+    gdopLimit: 3.1,
+    mapStyle: 'cbd',
+    missions: [
+      { title: 'CBD 高架自动驾驶车', kind: 'car' },
+      { title: '楼宇间急救无人机', kind: 'drone' },
+      { title: '城区网约车精准上车点', kind: 'car' },
+      { title: '城市应急消防指挥车', kind: 'car' },
+      { title: '高楼区快递无人机', kind: 'drone' },
+    ],
   },
-  'eclss-sabatier': {
-    title: '萨巴蒂尔反应器：把废气变回净水',
-    gameAction: '在六人满载与 100 kW 供电上限的约束下，你让萨巴蒂尔反应釜把呼出的 CO₂ 与电解副产 H₂ 重新合成为纯水，防止了水箱枯竭。',
-    realStationFact: '萨巴蒂尔反应（CO₂ + 4H₂ → CH₄ + 2H₂O）是强放热催化过程，需精密控制反应床温度；它让空间站氧气再生闭环率跃升至 90% 以上。',
-    realData: '真实参数：催化床工作温度 ~350–450 °C · 反应热 ΔH = -165 kJ/mol',
-    codexId: 'eclss-sabatier',
+  {
+    targetFixes: 6,
+    timeLimit: 140,
+    satCount: 6,
+    satSpeedScale: 1.0,
+    hasBuildings: true,
+    hasIono: true,
+    movingTargets: true,
+    lockToleranceMeters: 1.6,
+    gdopLimit: 2.8,
+    mapStyle: 'coastal-metro',
+    missions: [
+      { title: '跨海大桥无人巡检车', kind: 'car' },
+      { title: '台风前港口引航船', kind: 'ship' },
+      { title: '低空医疗物资无人机', kind: 'drone' },
+      { title: '海湾搜救快艇坐标', kind: 'ship' },
+      { title: '海岸高速公路应急车', kind: 'car' },
+      { title: '沿海气象浮标校位', kind: 'ship' },
+    ],
   },
-};
+];
+
+const CBD_BUILDINGS: BuildingFootprint[] = [
+  { nx: 0.25, ny: 0.26, nw: 0.085, nh: 0.11, heightFloors: 52, label: 'T1' },
+  { nx: 0.64, ny: 0.24, nw: 0.095, nh: 0.1, heightFloors: 68, label: 'T2' },
+  { nx: 0.29, ny: 0.64, nw: 0.09, nh: 0.105, heightFloors: 48, label: 'T3' },
+  { nx: 0.66, ny: 0.61, nw: 0.085, nh: 0.11, heightFloors: 58, label: 'T4' },
+];
 
 const META: GameMeta = {
   id: 'eclss',
   number: '05',
-  shortTitle: '环控生保',
-  title: '环控生保化学闭环',
-  enTitle: 'LIFE SUPPORT LOOP (ECLSS)',
-  moduleName: '核心舱生保段',
-  genre: '化学管网动态平衡',
-  tagline: '调度电解制氧、萨巴蒂尔反应釜与水回收，守住人类生存绿区',
+  shortTitle: '北斗定位',
+  title: '北斗高精度定位',
+  enTitle: 'BEIDOU GNSS PRECISION',
+  moduleName: '核心舱时空定位终端',
+  genre: '卫星几何交会定位',
+  tagline: '选星构建三球交会、校准纳秒原子钟差、剔除高楼多径误差锁定精确坐标',
   accent: '#22c55e',
   hubAnchor: { x: 0.5, y: 0.78 },
   briefingSteps: [
     {
-      title: '守住三大生命体征绿区',
-      desc: '乘组持续消耗 O₂ 并排出 CO₂ 与水汽。动态调节 4 套生保装置功率，确保氧分压 19.5–23.5 kPa、CO₂ < 0.60 kPa、净水 > 20%。',
+      title: '选 3 颗卫星构筑三球交会',
+      desc: '点击地图外圈的北斗卫星发射测距信号；尽量挑选呈三角张开的 3 颗卫星（降低几何精度因子 GDOP），避免挤在同一侧。',
     },
     {
-      title: '打通萨巴蒂尔化学闭环',
-      desc: '电解制氧槽消耗纯水并产生 H₂；分子筛捕获的 CO₂ 与 H₂ 进入萨巴蒂尔反应釜，重新合成 2H₂O 回注净水箱！',
+      title: '校准纳秒钟差 · 收拢定位三角',
+      desc: '时钟偏差 1 微秒（1000 ns）定位就会偏 300 米！用滚轮、拖动底部钟差标尺或按 A/D 微调纳秒钟偏，亲眼看着三条测距弧收拢成唯一绿点。',
     },
     {
-      title: '应对代谢峰值与供电限额',
-      desc: '太空健身时代谢飙升且分子筛会饱和，点击“滤芯再生”恢复吸附；六人轮换受 100 kW 总功率上限与催化剂过热约束。',
+      title: '避开高楼多径 + 双频消电离层',
+      desc: '高楼会反射低仰角卫星信号（琥珀折线），取消该星改选晴空高仰角星；L3 遇电离层扰动按 Q 开启双频校正（B1C+B2a），误差达标后按 Space 锁定坐标！',
     },
   ],
-  controlsHint: '点击设备或底部按键调档 · Q/A 制氧 · W/S 除碳 · E/D 萨巴 · T/G 水循 · Space 维护再生',
+  controlsHint:
+    '点击卫星选星/取消 · 滚轮 / A·D / 拖动标尺校准纳秒钟差 ｜ Space 锁定坐标 · Q 双频消电离层 · E 清空选星',
   levels: [
     {
       index: 0,
-      name: '三人常态驻留',
-      subtitle: '45秒常态化学闭环平衡',
-      objective: '平衡 4 大生保子系统，使 O₂ (19.5–23.5 kPa)、CO₂ (< 0.60 kPa) 与净水 (> 20%) 全程安全',
+      name: '三球交会初体验',
+      subtitle: '卫星构型选择与纳秒钟差收拢',
+      objective: '选 3 颗呈三角分布的北斗卫星，微调钟差使测距弧精确交会（误差 < 2.8m），按 Space 锁定 4 个目标',
     },
     {
       index: 1,
-      name: '太空健身代谢峰值',
-      subtitle: '55秒运动代谢冲击与滤芯再生',
-      objective: '抵御太空健身引发的 O₂/CO₂ 波动，并在分子筛饱和时及时点击“滤芯再生”',
+      name: '城市峡谷抗多径',
+      subtitle: '剔除高楼反射卫星并追踪移动目标',
+      objective: '避开撞上高楼产生琥珀反射线的低仰角星，改选晴空高仰角星校准锁定 5 个城市目标（误差 < 2.2m）',
     },
     {
       index: 2,
-      name: '六人乘组轮换满载',
-      subtitle: '65秒双倍负荷 + 100kW母线限额',
-      objective: '在 100 kW 供电上限内调度六人轮换满载，防止萨巴蒂尔催化剂过热并守住生命绿区',
+      name: '双频厘米级精测',
+      subtitle: 'B1C+B2a 双频消电离层与动态精测',
+      objective: '结合双频消电离层 (Q)、无遮挡选星与高精度钟差同步，完成 6 次精密定位（误差 < 1.6m）',
     },
   ],
-  codexIds: ['eclss-electrolysis', 'eclss-sabatier', 'eclss-water-cycle'],
+  codexIds: ['gnss-trilateration', 'gnss-atomic-clock', 'gnss-multipath'],
 };
 
-function roundRectPath(
+interface MapRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  cx: number;
+  cy: number;
+  vernierX: number;
+  vernierY: number;
+  vernierW: number;
+  vernierH: number;
+}
+
+function roundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -258,1933 +236,1380 @@ function roundRectPath(
   h: number,
   r: number
 ): void {
-  const rr = Math.min(r, w * 0.5, h * 0.5);
+  const rad = Math.min(r, w * 0.5, h * 0.5);
   ctx.beginPath();
-  ctx.moveTo(x + rr, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rr);
-  ctx.arcTo(x + w, y + h, x, y + h, rr);
-  ctx.arcTo(x, y + h, x, y, rr);
-  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
   ctx.closePath();
 }
 
-function evalCubic(
-  p0: [number, number],
-  p1: [number, number],
-  p2: [number, number],
-  p3: [number, number],
-  t: number
-): [number, number] {
-  const u = 1 - t;
-  const x =
-    u * u * u * p0[0] +
-    3 * u * u * t * p1[0] +
-    3 * u * t * t * p2[0] +
-    t * t * t * p3[0];
-  const y =
-    u * u * u * p0[1] +
-    3 * u * u * t * p1[1] +
-    3 * u * t * t * p2[1] +
-    t * t * t * p3[1];
-  return [x, y];
+function segIntersectsRect(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number
+): { hit: boolean; x: number; y: number } {
+  // Sample along segment for crisp building occlusion point
+  const steps = 16;
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const px = x1 + (x2 - x1) * t;
+    const py = y1 + (y2 - y1) * t;
+    if (px >= rx && px <= rx + rw && py >= ry && py <= ry + rh) {
+      return { hit: true, x: px, y: py };
+    }
+  }
+  return { hit: false, x: 0, y: 0 };
+}
+
+function segIntersectsEllipse(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number
+): boolean {
+  const sx1 = (x1 - cx) / rx;
+  const sy1 = (y1 - cy) / ry;
+  const sx2 = (x2 - cx) / rx;
+  const sy2 = (y2 - cy) / ry;
+  const dx = sx2 - sx1;
+  const dy = sy2 - sy1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-6) return sx1 * sx1 + sy1 * sy1 <= 1;
+  const t = clamp((-(sx1 * dx + sy1 * dy)) / lenSq, 0, 1);
+  const px = sx1 + t * dx;
+  const py = sy1 + t * dy;
+  return px * px + py * py <= 1;
 }
 
 export const eclssGame: GameModule = {
   meta: META,
+
   mount(canvasHost: HTMLElement, host: GameHostAPI): GameInstance {
-    const canvasHandle = setupHiDPICanvas(canvasHost);
-    const { canvas, ctx } = canvasHandle;
-    const starfield = new StarfieldRenderer(140, 505);
+    const hi = setupHiDPICanvas(canvasHost);
+    const { canvas, ctx } = hi;
+    const starfield = new StarfieldRenderer(60, 505);
     const particles = new ParticleSystem();
 
-    let levelIndex = host.getLevel();
-    let cfg = LEVEL_CONFIGS[levelIndex] ?? LEVEL_CONFIGS[0];
-    let paused = host.isPaused();
-    let physicsOverlay = host.hud.isPhysicsOverlayEnabled();
-    let destroyed = false;
-    let completed = false;
     let rafId = 0;
     let lastTs = performance.now();
-    let animTime = 0;
-
-    // Simulation state
     let elapsed = 0;
-    let o2 = 21.2; // kPa (nominal 19.5..23.5, fail <= 16.0 or >= 26.5)
-    let co2 = 0.30; // kPa (nominal <= 0.48, safe < 0.60, fail >= 0.92)
-    let water = 64; // % (nominal >= 35, safe > 20, fail <= 5)
-    let h2Buffer = 44; // 0..100
-    let co2Buffer = 42; // 0..100
-    let wasteWater = 48; // 0..100
+    let levelIndex = host.getLevel();
+    let paused = host.isPaused();
+    let physicsOverlay = host.hud.isPhysicsOverlayEnabled();
+    let finished = false;
+    let destroyed = false;
 
-    let notches: Record<UnitId, number> = { ogs: 2, cdra: 2, sabatier: 1, wrs: 2 };
-    let sieveSat = 0; // 0..1
-    let sieveRegenTimer = 0; // seconds remaining in regen purge
-    let sabTemp = 360; // °C (nominal 320..440, warn 460, trip 540)
-    let sabTripTimer = 0;
-    let coolCooldown = 0;
+    // Gameplay State
+    let timeLeft = 120;
+    let fixesDone = 0;
+    let missedFixes = 0;
+    let score = 0;
+    let bestErrorMeters = 99;
+    let combo = 0;
+    let dualFreqEnabled = false; // Q: B1C + B2a ionospheric elimination
+    let userClockOffsetNs = 0; // -240 .. +240 ns adjustable by player
+    let computedErrorMeters = 99;
+    let computedGdop = 9.9;
+    let canLockNow = false;
+    let estimatedFix = { x: 0, y: 0, valid: false };
+    let lockFlashTimer = 0;
 
-    // Live chemical molar/mass rates for Physics Overlay
-    let rateO2MolH = 0;
-    let rateCo2MolH = 0;
-    let rateSabWaterMolH = 0;
-    let rateWrsLH = 0;
-    let currentMetabolism = 1.0;
-    let activeWaveLabel = '';
+    let sats: GnssSat[] = [];
+    let ionoFronts: IonoFront[] = [];
+    let activeTarget: TargetMission | null = null;
+    let missionCursor = 0;
+    let notes: FloatingNote[] = [];
 
-    // Scoring & telemetry tracking
-    let greenTime = 0;
-    let waterConsumed = 0.001;
-    let waterRecovered = 0.001;
-    let regenCount = 0;
-    let coolCount = 0;
-    let powerRejectFlash = 0;
-    let dangerPulse = 0;
-    let alarmCooldown = 0;
-    let hoverUnit: UnitId | null = null;
-    let selectedUnit: UnitId | null = null;
-    let hitBoxes: HitBox[] = [];
-    let packets: FlowPacket[] = [];
-    let packetSpawnAccum: Record<FlowPacket['pipe'], number> = {
-      w2ogs: 0,
-      ogs2hab: 0,
-      ogs2sab: 0,
-      hab2cdra: 0,
-      cdra2sab: 0,
-      sab2w: 0,
-      hab2wrs: 0,
-      wrs2w: 0,
-      sab2vent: 0,
-    };
+    // Interaction State
+    let hoveredSatId: string | null = null;
+    let draggingVernier = false;
+    const keysHeld = new Set<string>();
 
-    // Debounced toasts
-    const toastTimestamps = new Map<string, number>();
-    const pushDebouncedToast = (
+    // Tactile Deck Buttons
+    let btnClockMinus: HTMLButtonElement | null = null;
+    let btnClockPlus: HTMLButtonElement | null = null;
+    let btnDualFreq: HTMLButtonElement | null = null;
+    let btnLock: HTMLButtonElement | null = null;
+    let btnClear: HTMLButtonElement | null = null;
+
+    const toastCooldowns = new Map<string, number>();
+
+    function pushThrottledToast(
       key: string,
       text: string,
       tone: MetricStatus = 'info',
-      tag = '环控生保科普',
-      cooldownSec = 10
-    ) => {
-      const last = toastTimestamps.get(key) ?? -999;
-      if (elapsed - last >= cooldownSec) {
-        toastTimestamps.set(key, elapsed);
-        host.hud.pushToast(text, tone, tag);
+      tag = '北斗时空遥测',
+      cooldown = 9
+    ): void {
+      const last = toastCooldowns.get(key) ?? -999;
+      if (elapsed - last < cooldown) return;
+      toastCooldowns.set(key, elapsed);
+      host.hud.pushToast(text, tone, tag);
+    }
+
+    function getCfg(): LevelConfig {
+      return LEVEL_CONFIGS[clamp(levelIndex, 0, LEVEL_CONFIGS.length - 1)];
+    }
+
+    function getMapRect(w: number, h: number): MapRect {
+      const compact = h <= 760 || w <= 1440;
+      const topSafe = compact ? 132 : 160;
+      const botSafe = compact ? 86 : 100;
+      const sidePad = clamp(w * 0.032, 22, 50);
+      const pw = Math.max(580, w - sidePad * 2);
+      const ph = Math.max(330, h - topSafe - botSafe);
+      const vernierW = clamp(pw * 0.44, 300, 480);
+      const vernierH = 38;
+      return {
+        x: sidePad,
+        y: topSafe,
+        w: pw,
+        h: ph,
+        cx: sidePad + pw * 0.5,
+        cy: topSafe + (ph - 44) * 0.5,
+        vernierX: sidePad + (pw - vernierW) * 0.5,
+        vernierY: topSafe + ph - vernierH - 8,
+        vernierW,
+        vernierH,
+      };
+    }
+
+    function addNote(x: number, y: number, text: string, color: string): void {
+      notes.push({ x, y, vy: -24, text, color, life: 1.4, maxLife: 1.4 });
+    }
+
+    function spawnNextTarget(): void {
+      const cfg = getCfg();
+      const spec = cfg.missions[missionCursor % cfg.missions.length];
+      missionCursor++;
+
+      // Pick clean coordinates away from CBD building footprints so target sits on roads/channels
+      let nx = 0.34 + Math.random() * 0.32;
+      let ny = 0.32 + Math.random() * 0.34;
+      if (cfg.hasBuildings) {
+        const spots = [
+          { nx: 0.48, ny: 0.46 },
+          { nx: 0.48, ny: 0.28 },
+          { nx: 0.48, ny: 0.66 },
+          { nx: 0.39, ny: 0.48 },
+          { nx: 0.58, ny: 0.48 },
+          { nx: 0.42, ny: 0.36 },
+        ];
+        const s = spots[(missionCursor - 1) % spots.length];
+        nx = s.nx + (Math.random() - 0.5) * 0.04;
+        ny = s.ny + (Math.random() - 0.5) * 0.04;
       }
-    };
 
-    // Tactile deck DOM references
-    const deckValEls: Partial<Record<UnitId, HTMLElement>> = {};
-    let regenBtnEl: HTMLButtonElement | null = null;
-    let coolBtnEl: HTMLButtonElement | null = null;
-    let busPillEl: HTMLElement | null = null;
+      // Non-zero real nanosecond clock bias (-165..-55 or +55..+165 ns) so calibration is genuinely meaningful!
+      const sign = Math.random() < 0.5 ? -1 : 1;
+      const biasNs = sign * Math.round(55 + Math.random() * 105);
 
-    const getPowerFrac = (u: UnitId): number => NOTCHES[notches[u]] ?? 0;
+      activeTarget = {
+        title: spec.title,
+        kind: spec.kind,
+        nx,
+        ny,
+        vx: cfg.movingTargets ? (Math.random() < 0.5 ? 1 : -1) * 0.011 : 0,
+        vy: cfg.movingTargets ? (Math.random() - 0.5) * 0.008 : 0,
+        initialClockBiasNs: biasNs,
+        maxPatience: levelIndex === 0 ? 48 : levelIndex === 1 ? 42 : 36,
+        patience: levelIndex === 0 ? 48 : levelIndex === 1 ? 42 : 36,
+      };
+      userClockOffsetNs = 0;
+    }
 
-    const getTotalKw = (): number => {
-      let sum = 0;
-      for (const u of UNITS) {
-        sum += u.maxKw * getPowerFrac(u.id);
-      }
-      return Math.round(sum);
-    };
+    function getTargetCanvasPos(mr: MapRect): { x: number; y: number } {
+      if (!activeTarget) return { x: mr.cx, y: mr.cy };
+      return {
+        x: mr.x + activeTarget.nx * mr.w,
+        y: mr.y + activeTarget.ny * (mr.h - 46),
+      };
+    }
 
-    const refreshDeckUI = () => {
-      for (const u of UNITS) {
-        const el = deckValEls[u.id];
-        if (el) {
-          const pct = Math.round(getPowerFrac(u.id) * 100);
-          el.textContent = `${pct}%`;
-          el.style.color = pct === 0 ? '#94a3b8' : u.accent;
+    function computeFixAndMetrics(mr: MapRect): void {
+      const cfg = getCfg();
+      const targetPos = getTargetCanvasPos(mr);
+      const mapInnerH = mr.h - 46;
+
+      // 1. Evaluate each satellite's signal quality (building multipath + ionosphere front)
+      for (const sat of sats) {
+        sat.multipath = false;
+        sat.multipathBiasPx = 0;
+        sat.reflectPt = null;
+        sat.ionoAffected = false;
+        sat.ionoBiasPx = 0;
+
+        if (cfg.hasBuildings && sat.elevationDeg < 54) {
+          for (const b of CBD_BUILDINGS) {
+            const bx = mr.x + b.nx * mr.w;
+            const by = mr.y + b.ny * mapInnerH;
+            const bw = b.nw * mr.w;
+            const bh = b.nh * mapInnerH;
+            const hit = segIntersectsRect(sat.x, sat.y, targetPos.x, targetPos.y, bx, by, bw, bh);
+            if (hit.hit) {
+              sat.multipath = true;
+              sat.multipathBiasPx = 30;
+              sat.reflectPt = { x: hit.x, y: hit.y };
+              break;
+            }
+          }
+        }
+
+        if (cfg.hasIono) {
+          for (const fr of ionoFronts) {
+            const fx = mr.x + fr.nx * mr.w;
+            const fy = mr.y + fr.ny * mapInnerH;
+            const frx = fr.rxNorm * mr.w;
+            const fry = fr.ryNorm * mapInnerH;
+            if (segIntersectsEllipse(sat.x, sat.y, targetPos.x, targetPos.y, fx, fy, frx, fry)) {
+              sat.ionoAffected = true;
+              sat.ionoBiasPx = dualFreqEnabled ? 0 : 22;
+              break;
+            }
+          }
         }
       }
-      if (busPillEl) {
-        const kw = getTotalKw();
-        busPillEl.textContent = `母线 ${kw}/${cfg.powerCapKw}kW`;
-        busPillEl.style.color =
-          kw >= cfg.powerCapKw - 4 ? '#fbbf24' : kw >= cfg.powerCapKw * 0.8 ? '#7dd3fc' : '#86efac';
-        busPillEl.style.borderColor =
-          powerRejectFlash > 0 ? '#ef4444' : kw >= cfg.powerCapKw - 4 ? 'rgba(245,158,11,0.65)' : 'rgba(125,185,255,0.22)';
+
+      const selected = sats.filter((s) => s.selected);
+      if (selected.length < 3 || !activeTarget) {
+        computedGdop = 9.9;
+        computedErrorMeters = 99;
+        canLockNow = false;
+        estimatedFix.valid = false;
+        return;
       }
-      if (regenBtnEl) {
-        const satPct = Math.round(sieveSat * 100);
-        if (sieveRegenTimer > 0) {
-          regenBtnEl.textContent = `[再生] 进行中 ${sieveRegenTimer.toFixed(1)}s`;
-          regenBtnEl.className = 'deck-ctrl-btn is-active';
-        } else {
-          regenBtnEl.textContent = `[再生] 滤芯再生 ${satPct}% [Space]`;
-          regenBtnEl.className =
-            satPct >= 72
-              ? 'deck-ctrl-btn is-danger'
-              : satPct >= 45
-                ? 'deck-ctrl-btn is-gold'
-                : 'deck-ctrl-btn';
+
+      // 2. Compute true geometric DOP (angular spread around target)
+      const angles = selected
+        .map((s) => Math.atan2(s.y - targetPos.y, s.x - targetPos.x))
+        .sort((a, b) => a - b);
+      let maxGap = 0;
+      for (let i = 0; i < angles.length; i++) {
+        const next = i + 1 < angles.length ? angles[i + 1] : angles[0] + Math.PI * 2;
+        maxGap = Math.max(maxGap, next - angles[i]);
+      }
+      // Ideal 3-sat spread has maxGap = 2.09 rad (120°); bunched sats have maxGap > 4.2 rad!
+      const spreadPenalty = clamp((maxGap - 2.09) / 2.2, 0, 1.8);
+      computedGdop = Number((1.35 + spreadPenalty * 2.6 + (selected.length === 4 ? -0.15 : 0)).toFixed(2));
+
+      // 3. Residual clock bias (ns) -> meters (0.3 m/ns speed of light, scaled gently for fun precision)
+      const residualClockNs = activeTarget.initialClockBiasNs + userClockOffsetNs;
+      const clockErrM = Math.abs(residualClockNs) * 0.14;
+
+      // Multipath & ionosphere residual penalties
+      let mpErrM = 0;
+      let ionoErrM = 0;
+      let biasVecX = 0;
+      let biasVecY = 0;
+      for (const s of selected) {
+        const dx = targetPos.x - s.x;
+        const dy = targetPos.y - s.y;
+        const d = Math.max(1, Math.hypot(dx, dy));
+        if (s.multipath) {
+          mpErrM += 11.5;
+          biasVecX += (dx / d) * 26;
+          biasVecY += (dy / d) * 26;
+        }
+        if (s.ionoAffected && !dualFreqEnabled) {
+          ionoErrM += 8.2;
+          biasVecX += (dx / d) * 18;
+          biasVecY += (dy / d) * 18;
         }
       }
-      if (coolBtnEl) {
-        const t = Math.round(sabTemp);
-        if (sabTripTimer > 0) {
-          coolBtnEl.textContent = `[散热] 过热保护 ${sabTripTimer.toFixed(1)}s`;
-          coolBtnEl.className = 'deck-ctrl-btn is-danger';
-        } else if (coolCooldown > 0) {
-          coolBtnEl.textContent = `[散热] 冷却回充 ${coolCooldown.toFixed(1)}s`;
-          coolBtnEl.className = 'deck-ctrl-btn';
-        } else {
-          coolBtnEl.textContent = `[散热] 催化散热 ${t}°C [Space]`;
-          coolBtnEl.className =
-            t >= 485 ? 'deck-ctrl-btn is-danger' : t >= 435 ? 'deck-ctrl-btn is-gold' : 'deck-ctrl-btn';
-        }
-      }
-    };
 
-    const setUnitNotch = (id: UnitId, nextNotch: number): boolean => {
-      if (paused || completed) return false;
-      const clamped = clamp(Math.round(nextNotch), 0, NOTCHES.length - 1);
-      if (clamped === notches[id]) return false;
+      // Estimated fix position shifts smoothly toward true target as errors vanish!
+      const clockShift = clamp(residualClockNs * 0.12, -26, 26);
+      const meanAngle = angles[0] + maxGap * 0.5;
+      estimatedFix.x = targetPos.x + biasVecX * 0.45 + Math.cos(meanAngle) * clockShift * 0.45;
+      estimatedFix.y = targetPos.y + biasVecY * 0.45 + Math.sin(meanAngle) * clockShift * 0.45;
+      estimatedFix.valid = true;
 
-      const unitCfg = UNITS.find((u) => u.id === id)!;
-      const oldKw = getTotalKw();
-      const deltaKw = Math.round(unitCfg.maxKw * (NOTCHES[clamped] - NOTCHES[notches[id]]));
-      if (cfg.hasPowerCap && oldKw + deltaKw > cfg.powerCapKw) {
-        powerRejectFlash = 0.7;
+      computedErrorMeters = Number(
+        Math.max(0.18, (clockErrM + mpErrM + ionoErrM) * (0.72 + computedGdop * 0.16)).toFixed(2)
+      );
+
+      canLockNow =
+        selected.length >= 3 &&
+        computedGdop <= cfg.gdopLimit &&
+        computedErrorMeters <= cfg.lockToleranceMeters &&
+        mpErrM === 0 &&
+        ionoErrM === 0;
+    }
+
+    function attemptLockFix(): void {
+      if (finished || paused || !activeTarget) return;
+      const cfg = getCfg();
+      const { width, height } = hi.getSize();
+      const mr = getMapRect(width, height);
+      const tPos = getTargetCanvasPos(mr);
+      const selected = sats.filter((s) => s.selected);
+
+      if (selected.length < 3) {
         host.audio.playWarning();
-        pushDebouncedToast(
-          'power-cap',
-          `100 kW 供电母线已满载！请先调低其他设备档位，再提升「${unitCfg.name}」功率。`,
-          'caution',
-          '配电母线约束',
-          4.5
-        );
-        refreshDeckUI();
-        return false;
-      }
-
-      notches[id] = clamped;
-      selectedUnit = id;
-      host.audio.playSwitch();
-      refreshDeckUI();
-
-      // Contextual chemistry toast when Sabatier starts closing the loop
-      if (id === 'sabatier' && clamped >= 2 && h2Buffer > 15 && co2Buffer > 15) {
-        pushDebouncedToast(
-          'sabatier-active',
-          '萨巴蒂尔反应釜加速运转：CO₂ + 4H₂ → CH₄ + 2H₂O，废气正转化为珍贵纯水回注水箱！',
-          'nominal',
-          '萨巴蒂尔闭环',
-          18
-        );
-      }
-      return true;
-    };
-
-    const triggerSieveRegen = () => {
-      if (paused || completed) return;
-      if (cfg.sieveSatRate <= 0) return;
-      if (sieveRegenTimer > 0) return;
-      if (sieveSat < 0.12) {
-        host.audio.playBeep(440, 0.06);
+        addNote(tPos.x, tPos.y - 26, '至少需要选中 3 颗北斗卫星才能交会定位！', '#fbbf24');
         return;
       }
-      sieveRegenTimer = 2.0;
-      regenCount++;
-      host.audio.playLock();
-      pushDebouncedToast(
-        'sieve-regen',
-        '分子筛开始加热真空解吸再生（约 2 秒），吸附床清理后除碳效率将恢复 100%！',
-        'info',
-        '分子筛再生',
-        6
-      );
-      const cdraBox = hitBoxes.find((b) => b.unit === 'cdra');
-      if (cdraBox) {
-        particles.burst(cdraBox.x + cdraBox.w * 0.5, cdraBox.y + cdraBox.h * 0.5, 18, '#fbbf24', 65, 3, 0.7);
-      }
-      refreshDeckUI();
-    };
-
-    const triggerCatalystCool = () => {
-      if (paused || completed) return;
-      if (!cfg.hasOverheat) return;
-      if (coolCooldown > 0) {
-        host.audio.playBeep(320, 0.06);
+      if (selected.some((s) => s.multipath)) {
+        host.audio.playWarning();
+        addNote(tPos.x, tPos.y - 26, '存在高楼多径反射星（琥珀折线），请换选晴空星！', '#f59e0b');
+        pushThrottledToast(
+          'mp-warn',
+          '高楼反射的卫星信号会拉偏测距圆弧！点击取消带琥珀折线的低仰角星，改选高仰角无遮挡卫星。',
+          'caution',
+          '城市多径原理',
+          10
+        );
         return;
       }
-      sabTemp = Math.max(325, sabTemp - 105);
-      sabTripTimer = Math.max(0, sabTripTimer - 2.2);
-      coolCooldown = 4.5;
-      coolCount++;
+      if (selected.some((s) => s.ionoAffected) && !dualFreqEnabled) {
+        host.audio.playWarning();
+        addNote(tPos.x, tPos.y - 26, '受电离层延迟影响，按 Q 开启双频校正 (B1C+B2a)！', '#f59e0b');
+        return;
+      }
+      if (computedGdop > cfg.gdopLimit) {
+        host.audio.playWarning();
+        addNote(tPos.x, tPos.y - 26, `卫星太集中 (GDOP ${computedGdop})，请拉开三颗星夹角！`, '#fbbf24');
+        return;
+      }
+      if (computedErrorMeters > cfg.lockToleranceMeters) {
+        host.audio.playWarning();
+        const hint =
+          activeTarget.initialClockBiasNs + userClockOffsetNs > 0
+            ? '测距圆偏大，按 A 或向左调钟差收拢圆弧！'
+            : '测距圆偏小，按 D 或向右调钟差收拢圆弧！';
+        addNote(tPos.x, tPos.y - 26, hint, '#fbbf24');
+        return;
+      }
+
+      // SUCCESSFUL PRECISION GNSS FIX!
+      fixesDone++;
+      combo++;
+      bestErrorMeters = Math.min(bestErrorMeters, computedErrorMeters);
+      const precisionBonus = computedErrorMeters <= 0.8 ? 140 : 80;
+      const gain = 200 + precisionBonus + Math.round(activeTarget.patience * 3) + (combo - 1) * 35;
+      score += gain;
+      lockFlashTimer = 0.8;
+
       host.audio.playLock();
-      pushDebouncedToast(
-        'sab-cool',
-        '液冷回路旁通开启！萨巴蒂尔放热反应床温度迅速回落至安全催化窗口。',
-        'nominal',
-        '催化床热控',
-        7
+      particles.burst(tPos.x, tPos.y, 20, '#22c55e', 110, 0.55);
+      addNote(
+        tPos.x,
+        tPos.y - 30,
+        computedErrorMeters <= 0.8
+          ? `厘米级锁定 ${computedErrorMeters.toFixed(2)}m · +${gain}`
+          : `精准锁定 ${computedErrorMeters.toFixed(2)}m · +${gain}`,
+        '#4ade80'
       );
-      const sabBox = hitBoxes.find((b) => b.unit === 'sabatier');
-      if (sabBox) {
-        particles.burst(sabBox.x + sabBox.w * 0.5, sabBox.y + sabBox.h * 0.5, 18, '#38bdf8', 75, 3, 0.65);
-      }
-      refreshDeckUI();
-    };
 
-    const buildTactileDeck = () => {
-      const deck = host.hud.getTactileDeck();
-      host.hud.clearTactileDeck();
-      regenBtnEl = null;
-      coolBtnEl = null;
-      busPillEl = null;
-
-      for (const u of UNITS) {
-        const group = document.createElement('div');
-        group.className = 'deck-slider-group';
-        group.style.gap = '4px';
-        group.style.padding = '3px 6px';
-
-        const label = document.createElement('span');
-        label.style.fontWeight = '700';
-        label.style.color = u.accent;
-        label.style.fontSize = '11.5px';
-        label.textContent = u.shortName;
-
-        const minusBtn = document.createElement('button');
-        minusBtn.type = 'button';
-        minusBtn.className = 'deck-ctrl-btn';
-        minusBtn.style.minHeight = '28px';
-        minusBtn.style.padding = '0 8px';
-        minusBtn.textContent = '−';
-        minusBtn.title = `调低 ${u.name} (${u.keyDown})`;
-        minusBtn.addEventListener('click', () => {
-          setUnitNotch(u.id, notches[u.id] - 1);
-          minusBtn.blur();
-        });
-
-        const valEl = document.createElement('span');
-        valEl.className = 'mono-num';
-        valEl.style.minWidth = '34px';
-        valEl.style.textAlign = 'center';
-        valEl.style.fontWeight = '700';
-        valEl.style.fontSize = '12px';
-        deckValEls[u.id] = valEl;
-
-        const plusBtn = document.createElement('button');
-        plusBtn.type = 'button';
-        plusBtn.className = 'deck-ctrl-btn';
-        plusBtn.style.minHeight = '28px';
-        plusBtn.style.padding = '0 8px';
-        plusBtn.textContent = '+';
-        plusBtn.title = `调高 ${u.name} (${u.keyUp})`;
-        plusBtn.addEventListener('click', () => {
-          setUnitNotch(u.id, notches[u.id] + 1);
-          plusBtn.blur();
-        });
-
-        group.append(label, minusBtn, valEl, plusBtn);
-        deck.appendChild(group);
-      }
-
-      if (cfg.sieveSatRate > 0) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'deck-ctrl-btn';
-        btn.style.minHeight = '32px';
-        btn.style.fontSize = '11.5px';
-        btn.addEventListener('click', () => {
-          triggerSieveRegen();
-          btn.blur();
-        });
-        deck.appendChild(btn);
-        regenBtnEl = btn;
-      }
-
-      if (cfg.hasOverheat) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'deck-ctrl-btn';
-        btn.style.minHeight = '32px';
-        btn.style.fontSize = '11.5px';
-        btn.addEventListener('click', () => {
-          triggerCatalystCool();
-          btn.blur();
-        });
-        deck.appendChild(btn);
-        coolBtnEl = btn;
-      }
-
-      if (cfg.hasPowerCap) {
-        const pill = document.createElement('div');
-        pill.className = 'deck-slider-group mono-num';
-        pill.style.fontWeight = '800';
-        pill.style.fontSize = '12px';
-        pill.style.padding = '5px 9px';
-        deck.appendChild(pill);
-        busPillEl = pill;
-      }
-
-      refreshDeckUI();
-    };
-
-    const getO2Status = (): MetricStatus => {
-      if (o2 < 17.8 || o2 > 25.0) return 'critical';
-      if (o2 < 19.5 || o2 > 23.5) return 'caution';
-      return 'nominal';
-    };
-
-    const getCo2Status = (): MetricStatus => {
-      if (co2 >= 0.65) return 'critical';
-      if (co2 >= 0.48) return 'caution';
-      return 'nominal';
-    };
-
-    const getWaterStatus = (): MetricStatus => {
-      if (water < 20) return 'critical';
-      if (water < 34) return 'caution';
-      return 'nominal';
-    };
-
-    const initMetrics = () => {
-      host.hud.setMetrics([
-        {
-          id: 'o2',
-          label: '舱内氧分压 O₂',
-          value: `${o2.toFixed(1)} kPa`,
-          ratio: clamp((o2 - 15) / 12, 0, 1),
-          status: getO2Status(),
-        },
-        {
-          id: 'co2',
-          label: '二氧化碳 CO₂',
-          value: `${co2.toFixed(2)} kPa`,
-          ratio: clamp(co2 / 0.9, 0, 1),
-          status: getCo2Status(),
-        },
-        {
-          id: 'water',
-          label: '净水储量 H₂O',
-          value: `${Math.round(water)}%`,
-          ratio: clamp(water / 100, 0, 1),
-          status: getWaterStatus(),
-        },
-        {
-          id: 'time',
-          label: '驻留倒计时',
-          value: `${Math.max(0, cfg.duration - elapsed).toFixed(1)} s`,
-          ratio: clamp(elapsed / cfg.duration, 0, 1),
-          status: 'info',
-        },
-      ]);
-    };
-
-    const updateHudMetrics = () => {
-      host.hud.updateMetric('o2', {
-        value: `${o2.toFixed(1)} kPa`,
-        ratio: clamp((o2 - 15) / 12, 0, 1),
-        status: getO2Status(),
-      });
-      host.hud.updateMetric('co2', {
-        value: `${co2.toFixed(2)} kPa`,
-        ratio: clamp(co2 / 0.9, 0, 1),
-        status: getCo2Status(),
-      });
-      host.hud.updateMetric('water', {
-        value: `${Math.round(water)}%`,
-        ratio: clamp(water / 100, 0, 1),
-        status: getWaterStatus(),
-      });
-      const rem = Math.max(0, cfg.duration - elapsed);
-      host.hud.updateMetric('time', {
-        value: `${rem.toFixed(1)} s`,
-        ratio: clamp(elapsed / cfg.duration, 0, 1),
-        status: rem <= 8 ? 'nominal' : 'info',
-      });
-    };
-
-    const resetLevel = (idx: number) => {
-      levelIndex = clamp(idx, 0, LEVEL_CONFIGS.length - 1);
-      cfg = LEVEL_CONFIGS[levelIndex];
-      completed = false;
-      elapsed = 0;
-      o2 = 21.2;
-      co2 = 0.28;
-      water = cfg.initialWater;
-      h2Buffer = 44;
-      co2Buffer = 42;
-      wasteWater = 50;
-      notches = { ...cfg.initialNotches };
-      sieveSat = 0;
-      sieveRegenTimer = 0;
-      sabTemp = 365;
-      sabTripTimer = 0;
-      coolCooldown = 0;
-      greenTime = 0;
-      waterConsumed = 0.001;
-      waterRecovered = 0.001;
-      regenCount = 0;
-      coolCount = 0;
-      powerRejectFlash = 0;
-      dangerPulse = 0;
-      alarmCooldown = 0;
-      activeWaveLabel = '';
-      currentMetabolism = cfg.baseMetabolism;
-      packets = [];
-      particles.clear();
-      toastTimestamps.clear();
-
-      host.hud.setObjective(META.levels[levelIndex].objective);
-      initMetrics();
-      buildTactileDeck();
-
-      if (levelIndex === 0) {
-        host.hud.pushToast(
-          '点击画布设备或按 Q/A·W/S·E/D·T/G 调档，让电解槽、分子筛与萨巴蒂尔协同闭环！',
-          'info',
-          '三人常态驻留'
-        );
-      } else if (levelIndex === 1) {
-        host.hud.pushToast(
-          '乘组即将开展太空健身！运动期代谢飙升且 CO₂ 分子筛会逐步饱和，注意及时点击“滤芯再生”。',
-          'caution',
-          '代谢峰值预警'
-        );
+      if (fixesDone >= cfg.targetFixes) {
+        finishLevel(true);
       } else {
-        host.hud.pushToast(
-          '六人乘组轮换开启！总配电母线锁定 100 kW 上限，同时留意萨巴蒂尔放热反应床温度！',
-          'caution',
-          '满载轮换调度'
-        );
+        spawnNextTarget();
       }
-    };
+    }
 
-    const finishMission = (won: boolean, failReason?: string) => {
-      if (completed) return;
-      completed = true;
-      const greenRatio = clamp(greenTime / Math.max(0.1, elapsed), 0, 1);
-      const closurePct = clamp((waterRecovered / Math.max(0.01, waterConsumed)) * 100, 0, 99.6);
-
+    function finishLevel(won: boolean, reason?: string): void {
+      if (finished) return;
+      finished = true;
+      const cfg = getCfg();
       let stars: 0 | 1 | 2 | 3 = 0;
       if (won) {
-        const star3Closure = levelIndex === 2 ? 80 : 84;
-        if (greenRatio >= 0.76 && closurePct >= star3Closure) {
+        score += Math.round(timeLeft * 6);
+        if (missedFixes === 0 && bestErrorMeters <= 1.2) {
           stars = 3;
-        } else if (greenRatio >= 0.52 || closurePct >= 72) {
+        } else if (missedFixes <= 1) {
           stars = 2;
         } else {
           stars = 1;
         }
       }
 
-      const score = won
-        ? Math.round(greenRatio * 620 + Math.min(100, closurePct) * 3.8 + (levelIndex + 1) * 100)
-        : Math.round((elapsed / cfg.duration) * 350);
-
-      const cardKey = !won
-        ? failReason === 'water'
-          ? 'eclss-water-cycle'
-          : failReason === 'co2'
-            ? 'eclss-sabatier'
-            : 'eclss-electrolysis'
-        : cfg.codexId;
-
-      const summary = won
-        ? stars === 3
-          ? `完美闭环！全时段绿区保持率 ${Math.round(greenRatio * 100)}%，水资源闭环回收率达 ${closurePct.toFixed(1)}%。`
-          : `任务达标！绿区保持率 ${Math.round(greenRatio * 100)}%，可进一步提升萨巴蒂尔与水回收协同度冲击 3★。`
-        : failReason === 'o2_low'
-          ? '舱内氧分压跌破 16.0 kPa 缺氧红线！需及时提升电解制氧槽 (OGS) 功率并确保纯水充足。'
-          : failReason === 'o2_high'
-            ? '舱内氧分压超过 26.5 kPa 富氧燃爆红线！氧分压高于 23.0 kPa 时应及时下调电解槽档位。'
-            : failReason === 'co2'
-              ? '舱内 CO₂ 突破 0.92 kPa 临界浓度！需加大分子筛 (CDRA) 功率并及时再生饱和滤芯。'
-              : '净水储箱濒临枯竭！请同步运转萨巴蒂尔反应釜与水再生装置以实现水资源闭环。';
-
-      const extraMetric =
-        levelIndex === 0
-          ? { label: '终态氧分压 O₂', value: `${o2.toFixed(1)} kPa`, status: getO2Status() }
-          : levelIndex === 1
-            ? { label: '分子筛再生次数', value: `${regenCount} 次`, status: 'info' as MetricStatus }
-            : { label: '催化散热 / 再生', value: `${coolCount} / ${regenCount} 次`, status: 'info' as MetricStatus };
+      const cards = [
+        {
+          title: '三球交会与 GDOP：为什么至少需要 3–4 颗卫星？',
+          gameAction:
+            '你挑选了在天空均匀张开的 3 颗北斗卫星构建低 GDOP 三角构型，并调节钟差让三条测距圆弧严丝合缝交于目标点。',
+          realStationFact:
+            '每颗导航卫星播发精确时刻与轨道坐标，接收机通过信号飞行时间乘光速算出距离（画出一个球面）。3 颗卫星确定三维位置，第 4 颗卫星用来解算并消除手机石英钟的纳秒级偏差。',
+          realData: '北斗三号星座 30 颗在轨组网 ｜ 亚太区可见星常年 ≥ 12 颗，GDOP < 2.0',
+          codexId: 'gnss-trilateration',
+        },
+        {
+          title: '一微秒差三百米：星载原子钟与相对论校正',
+          gameAction:
+            '你通过微调纳秒级钟差把原本张开的测距误差三角精准收拢到亚米级，成功为城市峡谷里的车辆和无人机上报精确坐标。',
+          realStationFact:
+            '电磁波每秒传播约 30 万公里，时间差 1 纳秒对应距离误差 0.3 米！北斗卫星搭载氢/铷原子钟并实时补偿狭义与广义相对论每天约 38 微秒的时钟漂移，确保手机导航精准到车道。',
+          realData: '光速 c ≈ 0.3 m/ns ｜ 北斗星载原子钟天稳定度达 10⁻¹⁴ 量级',
+          codexId: 'gnss-atomic-clock',
+        },
+        {
+          title: '高楼多径反射与双频电离层消除（B1C + B2a）',
+          gameAction:
+            '你果断剔除了被高楼反射产生折线虚影的低仰角卫星，并开启 B1C+B2a 双频校正消除了电离层延迟，达成厘米级精准定位。',
+          realStationFact:
+            '在高楼林立的城区，低仰角卫星信号经玻璃幕墙反射后路径变长（多径误差），这就是手机导航偶尔漂到马路对面的原因；而双频接收机利用不同频率在电离层中延迟不同的特性，可将电离层误差几乎完全抵消！',
+          realData: '北斗三号公开服务双频 B1C (1575.42 MHz) + B2a (1176.45 MHz) ｜ 消除 >95% 电离层误差',
+          codexId: 'gnss-multipath',
+        },
+      ];
 
       const result: GameResult = {
         levelIndex,
         won,
         stars,
         score,
-        summary,
+        summary: won
+          ? `完成「${META.levels[levelIndex].name}」高精度时空定位！成功锁定 ${fixesDone}/${cfg.targetFixes} 个目标，最佳定位误差仅 ${bestErrorMeters.toFixed(2)} m。`
+          : reason ?? `定位窗口超时：已完成 ${fixesDone}/${cfg.targetFixes} 个目标，选好三角分布卫星后快速收拢钟差即可秒锁！`,
         metrics: [
           {
-            label: '绿区稳定保持率',
-            value: `${Math.round(greenRatio * 100)}%`,
-            status: greenRatio >= 0.76 ? 'nominal' : greenRatio >= 0.5 ? 'caution' : 'critical',
+            label: '完成精确定位',
+            value: `${fixesDone} / ${cfg.targetFixes} 个`,
+            status: won ? 'nominal' : 'caution',
           },
           {
-            label: '水资源闭环回收率',
-            value: `${closurePct.toFixed(1)}%`,
-            status: closurePct >= 84 ? 'nominal' : closurePct >= 70 ? 'caution' : 'critical',
+            label: '最佳定位精度',
+            value: bestErrorMeters < 50 ? `${bestErrorMeters.toFixed(2)} m` : '—',
+            status: bestErrorMeters <= 1.2 ? 'nominal' : 'info',
           },
           {
-            label: '净水终态余量',
-            value: `${Math.round(water)}%`,
-            status: getWaterStatus(),
+            label: '当前卫星构型 GDOP',
+            value: computedGdop < 9 ? computedGdop.toFixed(2) : '—',
+            status: computedGdop <= cfg.gdopLimit ? 'nominal' : 'caution',
           },
-          extraMetric,
+          {
+            label: '超时失联目标',
+            value: `${missedFixes} 次`,
+            status: missedFixes === 0 ? 'nominal' : 'caution',
+          },
         ],
-        scienceCard: SCIENCE_CARDS[cardKey] ?? SCIENCE_CARDS['eclss-electrolysis'],
+        scienceCard: cards[levelIndex] ?? cards[0],
       };
-
       host.completeLevel(result);
-    };
+    }
 
-    const spawnPipePacket = (
-      pipe: FlowPacket['pipe'],
-      rate: number,
-      color: string,
-      rgb: string,
-      radius: number,
-      dt: number
-    ) => {
-      if (rate <= 0.05) return;
-      packetSpawnAccum[pipe] += rate * dt;
-      if (packetSpawnAccum[pipe] >= 1) {
-        packetSpawnAccum[pipe] -= 1;
-        if (packets.length < 150) {
-          packets.push({
-            pipe,
-            t: 0,
-            speed: 0.42 + clamp(rate * 0.08, 0, 0.5),
-            color,
-            rgb,
-            radius,
-          });
-        }
-      }
-    };
+    function buildTactileDeck(): void {
+      host.hud.clearTactileDeck();
+      const deck = host.hud.getTactileDeck();
+      const cfg = getCfg();
 
-    const stepSimulation = (dt: number) => {
-      elapsed += dt;
-      powerRejectFlash = Math.max(0, powerRejectFlash - dt);
-      alarmCooldown = Math.max(0, alarmCooldown - dt);
-      coolCooldown = Math.max(0, coolCooldown - dt);
+      btnClockMinus = document.createElement('button');
+      btnClockMinus.type = 'button';
+      btnClockMinus.className = 'deck-ctrl-btn';
+      btnClockMinus.textContent = '钟差收缩 A';
+      btnClockMinus.title = '减小接收机时钟偏移，收紧测距圆弧 (长按 A 或向上滚轮)';
+      btnClockMinus.addEventListener('pointerdown', () => keysHeld.add('a'));
+      btnClockMinus.addEventListener('pointerup', () => keysHeld.delete('a'));
+      btnClockMinus.addEventListener('pointerleave', () => keysHeld.delete('a'));
 
-      // Compute crew metabolic multiplier (including scheduled exercise / handover waves)
-      let waveMult = 1.0;
-      let waveText = '';
-      for (const w of cfg.waves) {
-        if (elapsed >= w.start && elapsed <= w.end) {
-          // Smooth ramp in/out over 1.5s
-          const edgeIn = clamp((elapsed - w.start) / 1.5, 0, 1);
-          const edgeOut = clamp((w.end - elapsed) / 1.5, 0, 1);
-          const blend = Math.min(edgeIn, edgeOut);
-          waveMult = lerp(1.0, w.multiplier, blend);
-          waveText = w.label;
-          break;
-        }
-      }
+      btnClockPlus = document.createElement('button');
+      btnClockPlus.type = 'button';
+      btnClockPlus.className = 'deck-ctrl-btn';
+      btnClockPlus.textContent = '钟差扩张 D';
+      btnClockPlus.title = '增大接收机时钟偏移，外扩测距圆弧 (长按 D 或向下滚轮)';
+      btnClockPlus.addEventListener('pointerdown', () => keysHeld.add('d'));
+      btnClockPlus.addEventListener('pointerup', () => keysHeld.delete('d'));
+      btnClockPlus.addEventListener('pointerleave', () => keysHeld.delete('d'));
 
-      if (waveText && waveText !== activeWaveLabel) {
-        pushDebouncedToast(
-          `wave-${waveText}`,
-          `${waveText}开始！乘组耗氧与 CO₂ 排放飙升至 ${(cfg.baseMetabolism * waveMult).toFixed(1)}×，请提前增配功率。`,
-          'caution',
-          '乘组代谢峰值',
-          5
-        );
-      }
-      activeWaveLabel = waveText;
-      currentMetabolism = cfg.baseMetabolism * waveMult;
-
-      // Unit power levels
-      const pOgs = getPowerFrac('ogs');
-      const pCdra = getPowerFrac('cdra');
-      const pSab = getPowerFrac('sabatier');
-      const pWrs = getPowerFrac('wrs');
-
-      // 1. CDRA Molecular Sieve Saturation & Regeneration
-      if (sieveRegenTimer > 0) {
-        sieveRegenTimer = Math.max(0, sieveRegenTimer - dt);
-        sieveSat = Math.max(0, sieveSat - dt * 0.55);
-        if (sieveRegenTimer === 0) {
-          sieveSat = 0;
-          host.audio.playBeep(720, 0.08);
-        }
-      } else if (cfg.sieveSatRate > 0 && pCdra > 0) {
-        sieveSat = clamp(sieveSat + cfg.sieveSatRate * (0.45 + 0.75 * pCdra) * (0.7 + 0.3 * waveMult) * dt, 0, 1);
-        if (sieveSat >= 0.76) {
-          pushDebouncedToast(
-            'sieve-warn',
-            'CO₂ 分子筛吸附床接近饱和，除碳效率大幅衰减！请点击“滤芯再生”或按 Space 清理。',
-            'critical',
-            '滤芯饱和告警',
-            7.5
-          );
-        }
-      }
-
-      const cdraEff =
-        sieveRegenTimer > 0 ? 0.08 : pCdra * (1 - 0.82 * sieveSat * sieveSat);
-
-      // 2. Sabatier Exothermic Catalyst Temperature (Level 3)
-      const sabFeedFactor = clamp(Math.min(h2Buffer / 10, co2Buffer / 10), 0, 1);
-      if (sabTripTimer > 0) {
-        sabTripTimer = Math.max(0, sabTripTimer - dt);
-        sabTemp = Math.max(330, sabTemp - 42 * dt);
-      } else if (cfg.hasOverheat) {
-        const activeSabLoad = pSab * sabFeedFactor;
-        // At 100% power heats up (+28°C/s), at 66% gently warms (+3°C/s), at <=33% cools (-24°C/s)
-        const targetHeatRate =
-          activeSabLoad >= 0.85
-            ? 29
-            : activeSabLoad >= 0.55
-              ? 4.5
-              : activeSabLoad >= 0.2
-                ? -16
-                : -32;
-        sabTemp = clamp(sabTemp + targetHeatRate * dt, 310, 555);
-        if (sabTemp >= 485) {
-          pushDebouncedToast(
-            'sab-hot',
-            '萨巴蒂尔反应为强放热过程，催化床突破 485°C！请调低档位或按 Space 启动液冷散热。',
-            'critical',
-            '催化剂过热',
-            6.5
-          );
-        }
-        if (sabTemp >= 545) {
-          sabTripTimer = 3.2;
-          host.audio.playCritical();
-          pushDebouncedToast(
-            'sab-trip',
-            '萨巴蒂尔催化床过热保护停机 3.2 秒！待降温后将自动重投。',
-            'critical',
-            '过热跳闸',
-            4
-          );
-        }
-      } else {
-        sabTemp = lerp(sabTemp, 340 + pSab * 85, dt * 1.5);
-      }
-
-      const sabEff = sabTripTimer > 0 ? 0 : pSab * sabFeedFactor;
-
-      // 3. OGS Electrolysis (consumes Water -> produces O2 + H2)
-      const waterAvail = clamp(water / 6, 0, 1);
-      const ogsEff = pOgs * waterAvail;
-
-      // 4. WRS Water Recovery (consumes WasteWater -> produces Pure Water)
-      const wasteAvail = clamp(wasteWater / 8, 0, 1);
-      const wrsEff = pWrs * wasteAvail;
-
-      // --- Differential Mass/Pressure Updates ---
-      // Crew respiration & hydration
-      const o2Demand = 0.42 * currentMetabolism; // kPa/s
-      const co2Output = 0.052 * currentMetabolism; // kPa/s
-      const crewDrinkWater = 0.62 * currentMetabolism; // %/s
-      const crewWasteGen = 3.25 * currentMetabolism; // %/s
-
-      // OGS
-      const o2Prod = 0.89 * ogsEff;
-      const ogsWaterUse = 2.65 * ogsEff;
-      const h2Prod = 9.8 * ogsEff;
-
-      // CDRA
-      const co2Scrub = 0.118 * cdraEff;
-      const co2Capture = 9.5 * cdraEff;
-
-      // Sabatier (CO2 + 4H2 -> CH4 + 2H2O)
-      const sabH2Use = 8.4 * sabEff;
-      const sabCo2Use = 7.6 * sabEff;
-      const sabWaterReturn = 1.92 * sabEff;
-
-      // WRS
-      const wrsWasteUse = 4.7 * wrsEff;
-      const wrsWaterReturn = 2.55 * wrsEff;
-
-      // Integrate
-      o2 = clamp(o2 + (o2Prod - o2Demand) * dt, 14.5, 27.5);
-      co2 = clamp(co2 + (co2Output - co2Scrub) * dt, 0.04, 1.05);
-
-      const dWaterOut = (crewDrinkWater + ogsWaterUse) * dt;
-      const dWaterIn = (sabWaterReturn + wrsWaterReturn) * dt;
-      waterConsumed += dWaterOut;
-      waterRecovered += dWaterIn;
-      water = clamp(water + dWaterIn - dWaterOut, 0, 100);
-
-      h2Buffer = clamp(h2Buffer + (h2Prod - sabH2Use) * dt, 0, 100);
-      co2Buffer = clamp(co2Buffer + (co2Capture - sabCo2Use) * dt, 0, 100);
-      wasteWater = clamp(wasteWater + (crewWasteGen - wrsWasteUse) * dt, 0, 100);
-
-      // Update display molar/flow rates for Physics Overlay
-      rateO2MolH = ogsEff * 8.4; // mol/h scaled
-      rateCo2MolH = cdraEff * 7.2;
-      rateSabWaterMolH = sabEff * 6.8;
-      rateWrsLH = wrsEff * 1.45;
-
-      // Check green zone & contextual warning toasts
-      const inGreen = o2 >= 19.5 && o2 <= 23.5 && co2 <= 0.55 && water >= 24;
-      if (inGreen) greenTime += dt;
-
-      const isCrit =
-        getO2Status() === 'critical' ||
-        getCo2Status() === 'critical' ||
-        getWaterStatus() === 'critical';
-      dangerPulse = isCrit ? Math.min(1, dangerPulse + dt * 3) : Math.max(0, dangerPulse - dt * 2.5);
-
-      if (isCrit && alarmCooldown <= 0) {
-        host.audio.playWarning();
-        alarmCooldown = 2.6;
-      }
-
-      if (o2 < 18.8) {
-        pushDebouncedToast(
-          'o2-low',
-          '舱内氧分压偏低！调高「电解制氧槽 (OGS)」档位补充氧气。',
-          'caution',
-          '氧分压偏低',
-          8
-        );
-      } else if (o2 > 23.8) {
-        pushDebouncedToast(
-          'o2-high',
-          '舱内氧分压过高会带来空间站富氧火灾风险，请适当下调「电解制氧槽 (OGS)」！',
-          'caution',
-          '富氧安全边界',
-          8
-        );
-      }
-      if (co2 > 0.55) {
-        pushDebouncedToast(
-          'co2-high',
-          '舱内 CO₂ 浓度逼近 0.60 kPa 安全上限，请提高「CO₂ 分子筛」功率！',
-          'caution',
-          '二氧化碳超标',
-          8
-        );
-      }
-      if (water < 26) {
-        pushDebouncedToast(
-          'water-low',
-          '纯水储箱告急！同时运行「水再生 WRS」与「萨巴蒂尔反应釜」才能实现 >90% 水闭环。',
-          'critical',
-          '净水储量告警',
-          8
-        );
-      }
-
-      // Spawn animated flow packets along chemical conduits
-      spawnPipePacket('w2ogs', ogsEff * 3.8, '#38bdf8', '56, 189, 248', 3.4, dt);
-      spawnPipePacket('ogs2hab', ogsEff * 4.2, '#4ade80', '74, 222, 128', 3.6, dt);
-      spawnPipePacket('ogs2sab', ogsEff * 3.4, '#fbbf24', '251, 191, 36', 3.0, dt);
-      spawnPipePacket('hab2cdra', cdraEff * 4.0, '#fb923c', '251, 146, 60', 3.4, dt);
-      spawnPipePacket('cdra2sab', cdraEff * 3.2, '#f97316', '249, 115, 22', 3.1, dt);
-      spawnPipePacket('sab2w', sabEff * 4.0, '#22d3ee', '34, 211, 238', 3.8, dt);
-      spawnPipePacket('sab2vent', sabEff * 1.9, '#c084fc', '192, 132, 252', 2.4, dt);
-      spawnPipePacket('hab2wrs', currentMetabolism * 2.2, '#60a5fa', '96, 165, 250', 2.8, dt);
-      spawnPipePacket('wrs2w', wrsEff * 4.2, '#38bdf8', '56, 189, 248', 3.8, dt);
-
-      for (let i = packets.length - 1; i >= 0; i--) {
-        packets[i].t += packets[i].speed * dt;
-        if (packets[i].t >= 1) packets.splice(i, 1);
-      }
-
-      particles.update(dt);
-      updateHudMetrics();
-      refreshDeckUI();
-
-      // Check fail conditions
-      if (o2 <= 16.0) {
-        finishMission(false, 'o2_low');
-        return;
-      }
-      if (o2 >= 26.5) {
-        finishMission(false, 'o2_high');
-        return;
-      }
-      if (co2 >= 0.92) {
-        finishMission(false, 'co2');
-        return;
-      }
-      if (water <= 5.0) {
-        finishMission(false, 'water');
-        return;
-      }
-
-      // Check win condition
-      if (elapsed >= cfg.duration) {
-        finishMission(true);
-      }
-    };
-
-    // --- Canvas Rendering ---
-    const drawAstronaut = (
-      x: number,
-      y: number,
-      scale: number,
-      exercising: boolean,
-      phase: number
-    ) => {
-      const bob = Math.sin(animTime * (exercising ? 9.5 : 2.1) + phase) * (exercising ? 3.2 : 1.8);
-      drawFeitianAstronaut3D(ctx, {
-        x,
-        y: y + bob,
-        scale: scale * 0.78,
-        facing: 1,
-        tilt: exercising ? Math.sin(animTime * 8 + phase) * 0.09 : Math.sin(animTime * 1.5 + phase) * 0.04,
-        simTime: animTime,
-        thermalMode: exercising ? 'heat' : 'balance',
-        suitTemp: exercising ? 25 : 21,
-        exercising,
-        posePhase: phase,
+      btnDualFreq = document.createElement('button');
+      btnDualFreq.type = 'button';
+      btnDualFreq.className = 'deck-ctrl-btn';
+      btnDualFreq.textContent = '双频消电离层 Q';
+      btnDualFreq.title = '开启北斗 B1C + B2a 双频校正，实时消除电离层信号延迟 (Q)';
+      btnDualFreq.style.display = cfg.hasIono ? '' : 'none';
+      btnDualFreq.addEventListener('click', () => {
+        dualFreqEnabled = !dualFreqEnabled;
+        host.audio.playSwitch();
+        updateDeckButtons();
       });
 
-      if (exercising) {
-        ctx.save();
-        ctx.translate(x, y + bob);
-        ctx.scale(scale, scale);
-        ctx.strokeStyle = 'rgba(251, 191, 36, 0.82)';
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.arc(0, -18, 5 + ((animTime * 12 + phase) % 5), Math.PI * 1.15, Math.PI * 1.85);
-        ctx.stroke();
-        ctx.restore();
+      btnLock = document.createElement('button');
+      btnLock.type = 'button';
+      btnLock.className = 'deck-ctrl-btn is-gold';
+      btnLock.textContent = '锁定上报坐标 Space';
+      btnLock.title = '误差进入绿区后按 Space 上报精确北斗坐标';
+      btnLock.addEventListener('click', () => attemptLockFix());
+
+      btnClear = document.createElement('button');
+      btnClear.type = 'button';
+      btnClear.className = 'deck-ctrl-btn';
+      btnClear.textContent = '清空选星 E';
+      btnClear.title = '取消全部已选卫星重新构建几何构型 (E)';
+      btnClear.addEventListener('click', () => {
+        sats.forEach((s) => (s.selected = false));
+        host.audio.playSwitch();
+      });
+
+      deck.append(btnClockMinus, btnClockPlus, btnDualFreq, btnLock, btnClear);
+      updateDeckButtons();
+    }
+
+    function updateDeckButtons(): void {
+      if (btnDualFreq) {
+        btnDualFreq.className = dualFreqEnabled ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn';
+        btnDualFreq.textContent = dualFreqEnabled ? '双频 B1C+B2a 已启 Q' : '双频消电离层 Q';
       }
-    };
-
-    const drawGlassPipe = (
-      p0: [number, number],
-      p1: [number, number],
-      p2: [number, number],
-      p3: [number, number],
-      tint: string,
-      activeRatio: number
-    ) => {
-      ctx.save();
-      // Outer metallic/quartz glass casing
-      ctx.strokeStyle = 'rgba(148, 197, 245, 0.28)';
-      ctx.lineWidth = 11.5;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(p0[0], p0[1]);
-      ctx.bezierCurveTo(p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]);
-      ctx.stroke();
-
-      // Inner dark channel
-      ctx.strokeStyle = 'rgba(5, 12, 26, 0.9)';
-      ctx.lineWidth = 7.2;
-      ctx.beginPath();
-      ctx.moveTo(p0[0], p0[1]);
-      ctx.bezierCurveTo(p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]);
-      ctx.stroke();
-
-      // Fluid core proportional to flow rate (flat source-over stroke)
-      if (activeRatio > 0.04) {
-        ctx.save();
-        ctx.strokeStyle = tint;
-        ctx.globalAlpha = 0.42 + 0.45 * clamp(activeRatio, 0, 1);
-        ctx.lineWidth = 4.2;
-        ctx.beginPath();
-        ctx.moveTo(p0[0], p0[1]);
-        ctx.bezierCurveTo(p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]);
-        ctx.stroke();
-        ctx.restore();
+      if (btnLock) {
+        btnLock.className = canLockNow ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn is-gold';
+        btnLock.textContent = canLockNow ? '精度达标 · 锁定 Space' : '锁定上报坐标 Space';
       }
+    }
 
-      // Delicate quartz-glass specular highlight ridge
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(p0[0], p0[1] - 2.6);
-      ctx.bezierCurveTo(p1[0], p1[1] - 2.6, p2[0], p2[1] - 2.6, p3[0], p3[1] - 2.6);
-      ctx.stroke();
-      ctx.restore();
-    };
+    function initLevel(idx: number): void {
+      levelIndex = clamp(idx, 0, LEVEL_CONFIGS.length - 1);
+      const cfg = getCfg();
 
-    const drawReactorCard = (
-      u: UnitConfig,
-      x: number,
-      y: number,
-      w: number,
-      h: number,
-      extraTag?: { text: string; color: string; pulse?: boolean },
-      actionBtn?: { label: string; kind: 'regen' | 'cool'; urgent: boolean },
-      liveSubline?: string
-    ): HitBox => {
-      const notch = notches[u.id];
-      const frac = NOTCHES[notch];
-      const isHovered = hoverUnit === u.id;
-      const isSelected = selectedUnit === u.id;
+      finished = false;
+      timeLeft = cfg.timeLimit;
+      fixesDone = 0;
+      missedFixes = 0;
+      score = 0;
+      bestErrorMeters = 99;
+      combo = 0;
+      dualFreqEnabled = false;
+      userClockOffsetNs = 0;
+      lockFlashTimer = 0;
+      missionCursor = 0;
+      notes = [];
+      toastCooldowns.clear();
+      keysHeld.clear();
 
-      ctx.save();
-      // Machined titanium card housing (flat fill, zero shadowBlur/clip/gradient)
-      ctx.fillStyle = 'rgba(11, 22, 42, 0.96)';
-      roundRectPath(ctx, x, y, w, h, 10);
-      ctx.fill();
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-      ctx.fillRect(x + 10, y + 1, w - 20, 1.5);
-
-      // Active glow border
-      ctx.strokeStyle =
-        actionBtn?.urgent
-          ? `rgba(239, 68, 68, ${0.65 + 0.35 * Math.sin(animTime * 9)})`
-          : isHovered || isSelected
-            ? u.accent
-            : frac > 0
-              ? `${u.accent}99`
-              : 'rgba(125, 185, 255, 0.28)';
-      ctx.lineWidth = isHovered || actionBtn?.urgent ? 2.2 : 1.4;
-      roundRectPath(ctx, x, y, w, h, 10);
-      ctx.stroke();
-
-      // Left accent strip
-      ctx.fillStyle = frac > 0 ? u.accent : '#475569';
-      roundRectPath(ctx, x + 3, y + 8, 4, h - 16, 2);
-      ctx.fill();
-
-      // Animated internal reactor visual (right-side micro-chamber)
-      const chX = x + w - 42;
-      const chY = y + 12;
-      const chW = 30;
-      const chH = 32;
-      ctx.fillStyle = 'rgba(4, 10, 22, 0.92)';
-      roundRectPath(ctx, chX, chY, chW, chH, 5);
-      ctx.fill();
-
-      if (u.id === 'ogs') {
-        // Electrolysis electrodes + rising bubbles
-        ctx.fillStyle = '#94a3b8';
-        ctx.fillRect(chX + 6, chY + 6, 3, chH - 12);
-        ctx.fillRect(chX + chW - 9, chY + 6, 3, chH - 12);
-        if (frac > 0) {
-          for (let b = 0; b < 5; b++) {
-            const prog = (animTime * (0.9 + frac * 1.4) + b * 0.21) % 1;
-            const bx = chX + 9 + (b % 2) * 11 + Math.sin(animTime * 5 + b) * 1.5;
-            const by = chY + chH - 4 - prog * (chH - 8);
-            ctx.fillStyle = b % 2 === 0 ? '#4ade80' : '#fbbf24';
-            ctx.beginPath();
-            ctx.arc(bx, by, 1.8, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-      } else if (u.id === 'cdra') {
-        // Zeolite molecular sieve bed fill (shows saturation)
-        const fillH = clamp(sieveSat, 0.08, 1) * (chH - 4);
-        ctx.fillStyle =
-          sieveRegenTimer > 0
-            ? '#38bdf8'
-            : sieveSat >= 0.72
-              ? '#ef4444'
-              : sieveSat >= 0.45
-                ? '#f59e0b'
-                : 'rgba(245, 158, 11, 0.45)';
-        ctx.fillRect(chX + 3, chY + chH - 2 - fillH, chW - 6, fillH);
-        ctx.strokeStyle = 'rgba(255,255,255,0.25)';
-        for (let r = 1; r < 4; r++) {
-          ctx.beginPath();
-          ctx.moveTo(chX + 3, chY + (chH * r) / 4);
-          ctx.lineTo(chX + chW - 3, chY + (chH * r) / 4);
-          ctx.stroke();
-        }
-      } else if (u.id === 'sabatier') {
-        // Exothermic catalytic reactor core
-        const cxm = chX + chW * 0.5;
-        const cym = chY + chH * 0.5;
-        const heatRatio = clamp((sabTemp - 310) / 230, 0, 1);
-        const coreCol =
-          sabTripTimer > 0
-            ? '#ef4444'
-            : heatRatio > 0.7
-              ? '#f97316'
-              : frac > 0
-                ? '#c084fc'
-                : '#334155';
-        const pulse = Math.sin(animTime * 7) * 1.4;
-        const rad = 5 + frac * 5 + pulse * 0.7;
-        ctx.fillStyle = coreCol;
-        ctx.globalAlpha = 0.45 + frac * 0.5;
-        ctx.beginPath();
-        ctx.arc(cxm, cym, rad, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.globalAlpha = 1;
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.arc(cxm, cym, 3.2, 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        // WRS rotary distillation drum
-        const cxm = chX + chW * 0.5;
-        const cym = chY + chH * 0.5;
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 2;
-        const rot = animTime * (frac * 5.5 + 0.3);
-        ctx.beginPath();
-        ctx.arc(cxm, cym, 9, rot, rot + Math.PI * 1.35);
-        ctx.stroke();
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.42)';
-        ctx.beginPath();
-        ctx.arc(cxm, cym, 5, 0, Math.PI * 2);
-        ctx.fill();
+      // Build orbiting BeiDou satellites evenly distributed around sky projection ring
+      sats = [];
+      for (let i = 0; i < cfg.satCount; i++) {
+        const angle = -Math.PI * 0.88 + (i / cfg.satCount) * Math.PI * 2;
+        const highElev = i % 2 === 0;
+        sats.push({
+          id: `bd-${i + 1}`,
+          label: `BD-0${i + 1}`,
+          orbitAngle: angle,
+          orbitSpeed: (highElev ? 0.095 : -0.072) * cfg.satSpeedScale,
+          orbitRxFactor: highElev ? 0.43 : 0.45,
+          orbitRyFactor: highElev ? 0.41 : 0.43,
+          elevationDeg: highElev ? 66 + (i % 3) * 5 : 26 + (i % 3) * 7,
+          selected: levelIndex === 0 && i < 3 && i % 2 === 0 ? true : false,
+          x: 0,
+          y: 0,
+          multipath: false,
+          ionoAffected: false,
+          multipathBiasPx: 0,
+          ionoBiasPx: 0,
+          reflectPt: null,
+        });
+      }
+      // In L1 pre-select 2 well-spaced satellites so player immediately sees partial circles & just clicks 1 more!
+      if (levelIndex === 0 && sats.length >= 4) {
+        sats.forEach((s) => (s.selected = false));
+        sats[0].selected = true;
+        sats[2].selected = true;
       }
 
-      // Crisp flange frame over reactor micro-chamber
-      ctx.strokeStyle = 'rgba(125, 211, 252, 0.35)';
-      ctx.lineWidth = 1;
-      roundRectPath(ctx, chX, chY, chW, chH, 5);
-      ctx.stroke();
-      const mli = getMLIPattern(ctx);
-      if (u.id === 'sabatier' && mli) {
-        ctx.fillStyle = mli;
-        ctx.fillRect(chX + 3, chY - 3, chW - 6, 3);
+      ionoFronts = cfg.hasIono
+        ? [
+            { nx: 0.34, ny: 0.38, rxNorm: 0.16, ryNorm: 0.18, vx: 0.018 },
+            { nx: 0.68, ny: 0.56, rxNorm: 0.15, ryNorm: 0.16, vx: -0.015 },
+          ]
+        : [];
+
+      spawnNextTarget();
+
+      host.hud.setMetrics([
+        {
+          id: 'm1',
+          label: '已锁定目标',
+          value: `0 / ${cfg.targetFixes}`,
+          ratio: 0,
+          status: 'info',
+        },
+        {
+          id: 'm2',
+          label: '解算误差 (CEP)',
+          value: '需选 3 星',
+          ratio: 0,
+          status: 'info',
+        },
+        {
+          id: 'm3',
+          label: '构型因子 GDOP',
+          value: '—',
+          ratio: 0,
+          status: 'info',
+        },
+        {
+          id: 'm4',
+          label: '当前目标 / 剩余',
+          value: `${Math.ceil(timeLeft)}s`,
+          ratio: 1,
+          status: 'nominal',
+        },
+      ]);
+
+      buildTactileDeck();
+    }
+
+    // =========================================================================
+    // INPUT HANDLERS (Click Satellites + Drag Vernier Clock Scale + Wheel + Keys)
+    // =========================================================================
+
+    function getCanvasPos(e: PointerEvent | WheelEvent): { x: number; y: number } {
+      const r = canvas.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    }
+
+    function updateVernierFromX(px: number, mr: MapRect): void {
+      const t = clamp((px - (mr.vernierX + 18)) / (mr.vernierW - 36), 0, 1);
+      userClockOffsetNs = Math.round((t * 2 - 1) * 220);
+    }
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (finished || paused) return;
+      const { x, y } = getCanvasPos(e);
+      const { width, height } = hi.getSize();
+      const mr = getMapRect(width, height);
+
+      // 1. Check Vernier Clock Sync Ruler drag
+      if (
+        x >= mr.vernierX - 8 &&
+        x <= mr.vernierX + mr.vernierW + 8 &&
+        y >= mr.vernierY - 8 &&
+        y <= mr.vernierY + mr.vernierH + 8
+      ) {
+        draggingVernier = true;
+        updateVernierFromX(x, mr);
+        host.audio.playClick();
+        return;
       }
 
-      // Header text
-      ctx.fillStyle = '#edf4ff';
-      ctx.font = '700 13px "Noto Sans SC", system-ui, sans-serif';
-      ctx.textAlign = 'left';
-      ctx.fillText(u.name, x + 13, y + 22);
-
-      const kwNow = Math.round(u.maxKw * frac);
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = '600 10.5px "JetBrains Mono", monospace';
-      ctx.fillText(`${u.enCode} · ${kwNow}kW [${u.keyUp}/${u.keyDown}]`, x + 13, y + 37);
-
-      if (liveSubline) {
-        ctx.fillStyle = extraTag ? extraTag.color : '#a6c0e0';
-        ctx.font = '600 10.5px "JetBrains Mono", monospace';
-        ctx.fillText(liveSubline, x + 13, y + 52);
-      }
-
-      // 3-segment tactile power notch bar + clickable - / + buttons
-      const barY = y + h - 25;
-      const btnR = 11;
-      const minusX = x + 22;
-      const plusX = x + w - 22;
-      const barLeft = minusX + 16;
-      const barRight = plusX - 16;
-      const segW = (barRight - barLeft - 8) / 3;
-
-      // Minus circle button
-      ctx.fillStyle = notch > 0 ? 'rgba(30, 58, 102, 0.92)' : 'rgba(15, 23, 42, 0.6)';
-      ctx.beginPath();
-      ctx.arc(minusX, barY + 6, btnR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(148, 185, 235, 0.45)';
-      ctx.lineWidth = 1.1;
-      ctx.stroke();
-      ctx.fillStyle = notch > 0 ? '#edf4ff' : '#475569';
-      ctx.font = '800 14px "JetBrains Mono", monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText('−', minusX, barY + 10.5);
-
-      // Plus circle button
-      ctx.fillStyle = notch < 3 ? 'rgba(30, 58, 102, 0.92)' : 'rgba(15, 23, 42, 0.6)';
-      ctx.beginPath();
-      ctx.arc(plusX, barY + 6, btnR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = notch < 3 ? u.accent : 'rgba(148, 185, 235, 0.35)';
-      ctx.stroke();
-      ctx.fillStyle = notch < 3 ? '#edf4ff' : '#475569';
-      ctx.fillText('+', plusX, barY + 10.5);
-
-      // 3 power segments
-      for (let s = 0; s < 3; s++) {
-        const sx = barLeft + s * (segW + 4);
-        ctx.fillStyle = s < notch ? u.accent : 'rgba(148, 185, 235, 0.14)';
-        roundRectPath(ctx, sx, barY + 1, segW, 10, 3);
-        ctx.fill();
-      }
-
-      // Percentage readout above center of bar
-      ctx.fillStyle = frac > 0 ? '#edf4ff' : '#64748b';
-      ctx.font = '700 10.5px "JetBrains Mono", monospace';
-      ctx.textAlign = 'right';
-      ctx.fillText(`${Math.round(frac * 100)}%`, x + w - 12, y + 54);
-
-      // Optional floating maintenance button (Regen / Cool)
-      let actionRect: HitBox['actionRect'];
-      if (actionBtn) {
-        const aw = w - 20;
-        const ah = 24;
-        const ax = x + 10;
-        const ay = y - ah - 6;
-        const pulseA = actionBtn.urgent ? 0.72 + 0.28 * Math.sin(animTime * 10) : 0.9;
-        ctx.fillStyle = actionBtn.urgent
-          ? `rgba(220, 38, 38, ${pulseA})`
-          : 'rgba(217, 119, 6, 0.88)';
-        roundRectPath(ctx, ax, ay, aw, ah, 6);
-        ctx.fill();
-        ctx.strokeStyle = '#fef3c7';
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-        ctx.fillStyle = '#ffffff';
-        ctx.font = '700 11px "Noto Sans SC", system-ui, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(actionBtn.label, ax + aw * 0.5, ay + 16);
-        actionRect = { x: ax, y: ay, w: aw, h: ah, kind: actionBtn.kind };
-      }
-
-      ctx.restore();
-      return {
-        unit: u.id,
-        x,
-        y,
-        w,
-        h,
-        minusX,
-        minusY: barY + 6,
-        plusX,
-        plusY: barY + 6,
-        btnR: btnR + 4,
-        actionRect,
-      };
-    };
-
-    const render = () => {
-      const { width: w, height: h } = canvasHandle.getSize();
-
-      // Baked Opaque Tiangong lab bulkhead backdrop (1 integer drawImage when cached)
-      if (!drawBakedBackdrop(ctx, 'lab-interior', w, h, 0.24, 0.34)) {
-        starfield.draw(ctx, w, h, animTime, -animTime * 2, 0);
-      }
-
-      // Safe Play Area calculation (clear of top-left/right HUD & bottom tactile deck even at 1366x768)
-      const compact = h <= 720;
-      const safeTop = compact ? Math.max(104, h * 0.16) : Math.max(142, h * 0.195);
-      const safeBot = Math.min(h - (compact ? 82 : 118), h * 0.87);
-      const safeH = Math.max(245, safeBot - safeTop);
-      const cx = w * 0.5;
-      const panelW = clamp(w * 0.86, 580, 960);
-      const panelX = cx - panelW * 0.5;
-
-      // Cutaway Core Module Hull Container (flat fill, no gradient/clip)
-      ctx.save();
-      ctx.fillStyle = 'rgba(10, 20, 40, 0.92)';
-      roundRectPath(ctx, panelX, safeTop, panelW, safeH, 16);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(2, 6, 16, 0.65)';
-      ctx.lineWidth = 3;
-      ctx.stroke();
-
-      // Engineering schematic grid inside hull
-      ctx.strokeStyle = 'rgba(125, 185, 255, 0.055)';
-      ctx.lineWidth = 1;
-      for (let gx = panelX + 36; gx < panelX + panelW - 10; gx += 36) {
-        ctx.beginPath();
-        ctx.moveTo(gx, safeTop + 10);
-        ctx.lineTo(gx, safeBot - 10);
-        ctx.stroke();
-      }
-      for (let gy = safeTop + 32; gy < safeBot - 10; gy += 32) {
-        ctx.beginPath();
-        ctx.moveTo(panelX + 10, gy);
-        ctx.lineTo(panelX + panelW - 10, gy);
-        ctx.stroke();
-      }
-
-      // Inner recessed bulkhead channel line
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.09)';
-      ctx.lineWidth = 1;
-      roundRectPath(ctx, panelX + 4, safeTop + 4, panelW - 8, safeH - 8, 13);
-      ctx.stroke();
-
-      // Outer anodized bezel border
-      ctx.strokeStyle =
-        dangerPulse > 0.1
-          ? `rgba(239, 68, 68, ${0.42 + 0.48 * dangerPulse * Math.abs(Math.sin(animTime * 8))})`
-          : 'rgba(148, 197, 255, 0.42)';
-      ctx.lineWidth = dangerPulse > 0.1 ? 2.4 : 1.6;
-      roundRectPath(ctx, panelX, safeTop, panelW, safeH, 16);
-      ctx.stroke();
-
-      // Precision metallic corner & flange bolts (flat circles, zero radial gradients)
-      const boltCoords: [number, number][] = [
-        [panelX + 13, safeTop + 13],
-        [panelX + panelW - 13, safeTop + 13],
-        [panelX + 13, safeBot - 13],
-        [panelX + panelW - 13, safeBot - 13],
-        [panelX + 13, safeTop + safeH * 0.5],
-        [panelX + panelW - 13, safeTop + safeH * 0.5],
-      ];
-      for (const [bx, by] of boltCoords) {
-        ctx.fillStyle = '#64748b';
-        ctx.beginPath();
-        ctx.arc(bx, by, 4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(15, 23, 42, 0.75)';
-        ctx.lineWidth = 0.9;
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(bx - 2, by);
-        ctx.lineTo(bx + 2, by);
-        ctx.stroke();
-      }
-      ctx.restore();
-
-      // Compute key node coordinates inside cutaway hull
-      const cardW = clamp(panelW * 0.235, 164, 210);
-      const cardH = clamp(safeH * 0.255, 86, 102);
-
-      // Top Center: Crew Habitat Bay
-      const habW = clamp(panelW * 0.34, 240, 320);
-      const habH = clamp(safeH * 0.235, 78, 96);
-      const habX = cx - habW * 0.5;
-      const habY = safeTop + 14;
-
-      // Dead Center: Pure Water Reserve Tank
-      const tankW = clamp(panelW * 0.175, 120, 152);
-      const tankH = clamp(safeH * 0.31, 104, 134);
-      const tankX = cx - tankW * 0.5;
-      const tankY = safeTop + safeH * 0.47 - tankH * 0.42;
-
-      // Four interactive reactor cards
-      const leftX = panelX + clamp(panelW * 0.032, 16, 34);
-      const rightX = panelX + panelW - clamp(panelW * 0.032, 16, 34) - cardW;
-      const upperY = safeTop + safeH * 0.25;
-      const lowerY = safeBot - cardH - 36;
-
-      // Define curved chemical conduit paths
-      const pipeCurves: Record<
-        FlowPacket['pipe'],
-        [[number, number], [number, number], [number, number], [number, number]]
-      > = {
-        // Pure Water Tank (left side) -> OGS (right side)
-        w2ogs: [
-          [tankX, tankY + tankH * 0.38],
-          [tankX - 42, tankY + tankH * 0.38],
-          [leftX + cardW + 38, upperY + cardH * 0.5],
-          [leftX + cardW, upperY + cardH * 0.5],
-        ],
-        // OGS (top) -> Crew Habitat (left)
-        ogs2hab: [
-          [leftX + cardW * 0.5, upperY],
-          [leftX + cardW * 0.5, habY + habH * 0.42],
-          [habX - 36, habY + habH * 0.42],
-          [habX, habY + habH * 0.42],
-        ],
-        // OGS (bottom) -> Sabatier (top) [H2]
-        ogs2sab: [
-          [leftX + cardW * 0.35, upperY + cardH],
-          [leftX + cardW * 0.35, (upperY + cardH + lowerY) * 0.5],
-          [leftX + cardW * 0.35, (upperY + cardH + lowerY) * 0.5],
-          [leftX + cardW * 0.35, lowerY],
-        ],
-        // Crew Habitat (right) -> CDRA (top) [CO2]
-        hab2cdra: [
-          [habX + habW, habY + habH * 0.38],
-          [rightX + cardW * 0.5, habY + habH * 0.38],
-          [rightX + cardW * 0.5, upperY - 24],
-          [rightX + cardW * 0.5, upperY],
-        ],
-        // CDRA (left-bottom) -> Sabatier (top-right) [Captured CO2 cross conduit]
-        cdra2sab: [
-          [rightX, upperY + cardH * 0.72],
-          [cx + 68, tankY + tankH + 22],
-          [cx - 68, tankY + tankH + 22],
-          [leftX + cardW, lowerY + cardH * 0.26],
-        ],
-        // Sabatier (right) -> Pure Water Tank (bottom-left) [Synthesized 2H2O]
-        sab2w: [
-          [leftX + cardW, lowerY + cardH * 0.62],
-          [cx - tankW * 0.8, lowerY + cardH * 0.62],
-          [tankX + tankW * 0.25, tankY + tankH + 26],
-          [tankX + tankW * 0.25, tankY + tankH],
-        ],
-        // Sabatier (left) -> CH4 harmless space vent
-        sab2vent: [
-          [leftX, lowerY + cardH * 0.5],
-          [leftX - 18, lowerY + cardH * 0.5],
-          [panelX + 4, lowerY + cardH * 0.6],
-          [panelX - 10, lowerY + cardH * 0.68],
-        ],
-        // Crew Habitat (right-bottom) -> WRS (top-right) [Humidity/Wastewater]
-        hab2wrs: [
-          [habX + habW, habY + habH * 0.78],
-          [rightX + cardW * 0.86, habY + habH * 0.78],
-          [rightX + cardW * 0.86, lowerY - 28],
-          [rightX + cardW * 0.86, lowerY],
-        ],
-        // WRS (left) -> Pure Water Tank (bottom-right) [Recycled H2O]
-        wrs2w: [
-          [rightX, lowerY + cardH * 0.55],
-          [cx + tankW * 0.8, lowerY + cardH * 0.55],
-          [tankX + tankW * 0.75, tankY + tankH + 26],
-          [tankX + tankW * 0.75, tankY + tankH],
-        ],
-      };
-
-      const pOgs = getPowerFrac('ogs');
-      const pCdra = getPowerFrac('cdra');
-      const pSab = getPowerFrac('sabatier');
-      const pWrs = getPowerFrac('wrs');
-
-      // Draw all glass pipes first (underneath units)
-      drawGlassPipe(...pipeCurves.w2ogs, '#38bdf8', pOgs);
-      drawGlassPipe(...pipeCurves.ogs2hab, '#22c55e', pOgs);
-      drawGlassPipe(...pipeCurves.ogs2sab, '#f59e0b', pOgs);
-      drawGlassPipe(...pipeCurves.hab2cdra, '#fb923c', pCdra);
-      drawGlassPipe(...pipeCurves.cdra2sab, '#f97316', pCdra * 0.7 + pSab * 0.3);
-      drawGlassPipe(...pipeCurves.sab2w, '#22d3ee', pSab);
-      drawGlassPipe(...pipeCurves.sab2vent, '#a855f7', pSab * 0.7);
-      drawGlassPipe(...pipeCurves.hab2wrs, '#60a5fa', 0.55);
-      drawGlassPipe(...pipeCurves.wrs2w, '#38bdf8', pWrs);
-
-      // Draw animated fluid/gas packets flowing through glass pipes (crisp flat dots)
-      for (const pk of packets) {
-        const pts = pipeCurves[pk.pipe];
-        const [px, py] = evalCubic(pts[0], pts[1], pts[2], pts[3], pk.t);
-        ctx.fillStyle = pk.color;
-        ctx.beginPath();
-        ctx.arc(px, py, pk.radius + 0.6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
-        ctx.beginPath();
-        ctx.arc(px, py, pk.radius * 0.46, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // --- Crew Habitat Bay (Top Center) ---
-      ctx.save();
-      const habStatus: MetricStatus =
-        getO2Status() === 'critical' || getCo2Status() === 'critical'
-          ? 'critical'
-          : getO2Status() === 'caution' || getCo2Status() === 'caution'
-            ? 'caution'
-            : 'nominal';
-      const habGlow =
-        habStatus === 'critical'
-          ? 'rgba(239, 68, 68, 0.22)'
-          : habStatus === 'caution'
-            ? 'rgba(245, 158, 11, 0.18)'
-            : 'rgba(34, 197, 94, 0.14)';
-      const habBorder =
-        habStatus === 'critical'
-          ? '#ef4444'
-          : habStatus === 'caution'
-            ? '#f59e0b'
-            : '#22c55e';
-
-      ctx.fillStyle = 'rgba(10, 24, 46, 0.95)';
-      roundRectPath(ctx, habX, habY, habW, habH, 14);
-      ctx.fill();
-
-      // Atmospheric interior tint
-      ctx.fillStyle = habGlow;
-      roundRectPath(ctx, habX + 3, habY + 3, habW - 6, habH - 6, 11);
-      ctx.fill();
-
-      // Habitat header
-      ctx.fillStyle = '#edf4ff';
-      ctx.font = '700 12.5px "Noto Sans SC", system-ui, sans-serif';
-      ctx.textAlign = 'left';
-      ctx.fillText(
-        `乘员生活舱 (${cfg.crewCount}人)`,
-        habX + 12,
-        habY + 19
-      );
-
-      ctx.fillStyle = activeWaveLabel ? '#fbbf24' : '#86efac';
-      ctx.font = '700 10.5px "JetBrains Mono", monospace';
-      ctx.textAlign = 'right';
-      ctx.fillText(
-        activeWaveLabel
-          ? `[高负荷] ${activeWaveLabel} (${currentMetabolism.toFixed(1)}×)`
-          : `代谢负荷 ${currentMetabolism.toFixed(1)}×`,
-        habX + habW - 12,
-        habY + 19
-      );
-
-      // Animated Astronauts inside Habitat
-      const astroScale = cfg.crewCount > 3 ? 0.74 : 0.92;
-      const astroSpacing = habW / (cfg.crewCount + 1);
-      for (let i = 0; i < cfg.crewCount; i++) {
-        drawAstronaut(
-          habX + astroSpacing * (i + 1),
-          habY + habH * 0.56,
-          astroScale,
-          Boolean(activeWaveLabel),
-          i * 1.35
-        );
-      }
-
-      // Live atmospheric vitals strip at bottom of habitat
-      ctx.fillStyle = 'rgba(4, 10, 22, 0.68)';
-      roundRectPath(ctx, habX + 10, habY + habH - 20, habW - 20, 15, 4);
-      ctx.fill();
-      ctx.font = '700 10px "JetBrains Mono", monospace';
-      ctx.textAlign = 'left';
-      ctx.fillStyle = getO2Status() === 'nominal' ? '#86efac' : getO2Status() === 'caution' ? '#fbbf24' : '#fca5a5';
-      ctx.fillText(`O₂ ${o2.toFixed(1)} kPa`, habX + 18, habY + habH - 9);
-      ctx.textAlign = 'right';
-      ctx.fillStyle = getCo2Status() === 'nominal' ? '#7dd3fc' : getCo2Status() === 'caution' ? '#fbbf24' : '#fca5a5';
-      ctx.fillText(`CO₂ ${co2.toFixed(2)} kPa`, habX + habW - 18, habY + habH - 9);
-
-      ctx.strokeStyle = habBorder;
-      ctx.lineWidth = 1.8;
-      roundRectPath(ctx, habX, habY, habW, habH, 14);
-      ctx.stroke();
-      ctx.restore();
-
-      // --- Pure Water Reserve Tank (Dead Center) ---
-      ctx.save();
-      ctx.fillStyle = 'rgba(7, 17, 34, 0.94)';
-      roundRectPath(ctx, tankX, tankY, tankW, tankH, 14);
-      ctx.fill();
-
-      // Sloshing cyan water fill
-      ctx.save();
-      roundRectPath(ctx, tankX + 4, tankY + 4, tankW - 8, tankH - 8, 10);
-      ctx.clip();
-      const fillRatio = clamp(water / 100, 0, 1);
-      const waterTopY = tankY + tankH - 4 - fillRatio * (tankH - 12);
-      ctx.fillStyle = water < 20 ? 'rgba(220, 38, 38, 0.78)' : 'rgba(14, 165, 233, 0.78)';
-      ctx.beginPath();
-      ctx.moveTo(tankX, tankY + tankH);
-      for (let sx = tankX; sx <= tankX + tankW; sx += 8) {
-        const wave = Math.sin(animTime * 3.4 + sx * 0.08) * 2.5;
-        ctx.lineTo(sx, waterTopY + wave);
-      }
-      ctx.lineTo(tankX + tankW, tankY + tankH);
-      ctx.closePath();
-      ctx.fill();
-
-      // Water meniscus surface crest
-      ctx.strokeStyle = water < 20 ? 'rgba(254, 202, 202, 0.8)' : 'rgba(224, 242, 254, 0.85)';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      for (let sx = tankX + 4; sx <= tankX + tankW - 4; sx += 8) {
-        const wave = Math.sin(animTime * 3.4 + sx * 0.08) * 2.5;
-        if (sx === tankX + 4) ctx.moveTo(sx, waterTopY + wave);
-        else ctx.lineTo(sx, waterTopY + wave);
-      }
-      ctx.stroke();
-
-      // 20% critical threshold tick line
-      const critLineY = tankY + tankH - 4 - 0.2 * (tankH - 12);
-      ctx.strokeStyle = 'rgba(239, 68, 68, 0.78)';
-      ctx.setLineDash([4, 3]);
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(tankX + 6, critLineY);
-      ctx.lineTo(tankX + tankW - 6, critLineY);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.restore();
-
-      // Tank outer pressurized bezel
-      ctx.strokeStyle = water < 20 ? '#ef4444' : water < 34 ? '#f59e0b' : '#38bdf8';
-      ctx.lineWidth = 1.8;
-      roundRectPath(ctx, tankX, tankY, tankW, tankH, 14);
-      ctx.stroke();
-
-      // Tank text
-      ctx.fillStyle = '#e0f2fe';
-      ctx.font = '700 11.5px "Noto Sans SC", system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('纯水储箱 H₂O', cx, tankY + 20);
-
-      ctx.fillStyle = '#ffffff';
-      ctx.font = '800 22px "JetBrains Mono", monospace';
-      ctx.fillText(`${Math.round(water)}%`, cx, tankY + tankH * 0.56);
-
-      const closureNow = clamp((waterRecovered / Math.max(0.01, waterConsumed)) * 100, 0, 99.6);
-      ctx.fillStyle = closureNow >= 85 ? '#86efac' : '#fde68a';
-      ctx.font = '700 10px "JetBrains Mono", monospace';
-      ctx.fillText(`闭环率 ${closureNow.toFixed(0)}%`, cx, tankY + tankH - 12);
-      ctx.restore();
-
-      // --- 4 Interactive Reactor Stations ---
-      hitBoxes = [];
-      hitBoxes.push(
-        drawReactorCard(
-          UNITS[0],
-          leftX,
-          upperY,
-          cardW,
-          cardH,
-          undefined,
-          undefined,
-          `产氧 +${(0.89 * pOgs).toFixed(2)} | H₂ ${Math.round(h2Buffer)}%`
-        )
-      );
-
-      const needRegen = cfg.sieveSatRate > 0 && sieveSat >= 0.42 && sieveRegenTimer <= 0;
-      hitBoxes.push(
-        drawReactorCard(
-          UNITS[1],
-          rightX,
-          upperY,
-          cardW,
-          cardH,
-          sieveSat >= 0.72
-            ? { text: '饱和', color: '#fca5a5' }
-            : undefined,
-          needRegen
-            ? {
-                label: `[再生] 点击再生分子筛 (${Math.round(sieveSat * 100)}%)`,
-                kind: 'regen',
-                urgent: sieveSat >= 0.7,
-              }
-            : undefined,
-          cfg.sieveSatRate > 0
-            ? sieveRegenTimer > 0
-              ? `滤芯再生中 ${sieveRegenTimer.toFixed(1)}s`
-              : `饱和度 ${Math.round(sieveSat * 100)}% | 存碳 ${Math.round(co2Buffer)}%`
-            : `除碳效率 100% | 存碳 ${Math.round(co2Buffer)}%`
-        )
-      );
-
-      const needCool = cfg.hasOverheat && sabTemp >= 440 && coolCooldown <= 0;
-      hitBoxes.push(
-        drawReactorCard(
-          UNITS[2],
-          leftX,
-          lowerY,
-          cardW,
-          cardH,
-          sabTemp >= 485 ? { text: '高温', color: '#fca5a5' } : undefined,
-          needCool
-            ? {
-                label: `[散热] 催化床散热 (${Math.round(sabTemp)}°C)`,
-                kind: 'cool',
-                urgent: sabTemp >= 485,
-              }
-            : undefined,
-          sabTripTimer > 0
-            ? `过热停机 ${sabTripTimer.toFixed(1)}s`
-            : `床温 ${Math.round(sabTemp)}°C | 原料 ${Math.round(Math.min(h2Buffer, co2Buffer))}%`
-        )
-      );
-
-      hitBoxes.push(
-        drawReactorCard(
-          UNITS[3],
-          rightX,
-          lowerY,
-          cardW,
-          cardH,
-          undefined,
-          undefined,
-          `废水池 ${Math.round(wasteWater)}% → 净水`
-        )
-      );
-
-      // --- Bottom Progress / Power Bus Status Bar inside Cutaway ---
-      const barW = clamp(panelW * 0.56, 300, 520);
-      const barH = 18;
-      const barX = cx - barW * 0.5;
-      const barY = safeBot - 24;
-
-      ctx.save();
-      ctx.fillStyle = 'rgba(7, 15, 29, 0.88)';
-      roundRectPath(ctx, barX, barY, barW, barH, 6);
-      ctx.fill();
-      ctx.strokeStyle = powerRejectFlash > 0 ? '#ef4444' : 'rgba(125, 185, 255, 0.25)';
-      ctx.lineWidth = powerRejectFlash > 0 ? 1.8 : 1;
-      ctx.stroke();
-
-      if (cfg.hasPowerCap) {
-        // Split bar: Left half Power Bus, Right half Mission Progress
-        const halfW = barW * 0.48;
-        const kw = getTotalKw();
-        const kwRatio = clamp(kw / cfg.powerCapKw, 0, 1);
-        ctx.fillStyle = kw >= 96 ? '#f59e0b' : '#38bdf8';
-        roundRectPath(ctx, barX + 2, barY + 2, (halfW - 4) * kwRatio, barH - 4, 4);
-        ctx.fill();
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = '700 10px "JetBrains Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(`母线功率 ${kw}/${cfg.powerCapKw} kW`, barX + halfW * 0.5, barY + 12.5);
-
-        const rx = barX + halfW + 8;
-        const rw = barW - halfW - 10;
-        ctx.fillStyle = 'rgba(34, 197, 94, 0.52)';
-        roundRectPath(ctx, rx, barY + 2, rw * clamp(elapsed / cfg.duration, 0, 1), barH - 4, 4);
-        ctx.fill();
-        ctx.fillStyle = '#e2e8f0';
-        ctx.fillText(
-          `任务进度 ${Math.round((elapsed / cfg.duration) * 100)}%`,
-          rx + rw * 0.5,
-          barY + 12.5
-        );
-      } else {
-        // Mission timeline with scheduled exercise wave markers!
-        for (const wv of cfg.waves) {
-          const wx1 = barX + 2 + (wv.start / cfg.duration) * (barW - 4);
-          const wx2 = barX + 2 + (wv.end / cfg.duration) * (barW - 4);
-          ctx.fillStyle = 'rgba(245, 158, 11, 0.35)';
-          ctx.fillRect(wx1, barY + 2, wx2 - wx1, barH - 4);
-        }
-        ctx.fillStyle = 'rgba(34, 197, 94, 0.52)';
-        roundRectPath(ctx, barX + 2, barY + 2, (barW - 4) * clamp(elapsed / cfg.duration, 0, 1), barH - 4, 4);
-        ctx.fill();
-
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = '700 10px "JetBrains Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(
-          cfg.waves.length > 0
-            ? `任务进度 ${Math.round((elapsed / cfg.duration) * 100)}%（琥珀色段 = 太空健身代谢峰值）`
-            : `任务进度 ${Math.round((elapsed / cfg.duration) * 100)}% · 绿区稳定率 ${Math.round((greenTime / Math.max(0.1, elapsed)) * 100)}%`,
-          cx,
-          barY + 12.5
-        );
-      }
-      ctx.restore();
-
-      // --- Physics / Chemistry Overlay (`V`) ---
-      if (physicsOverlay) {
-        ctx.save();
-        const drawFormulaBadge = (
-          bx: number,
-          by: number,
-          line1: string,
-          line2: string,
-          color: string
-        ) => {
-          ctx.font = '700 10.5px "JetBrains Mono", monospace';
-          const tw = Math.max(ctx.measureText(line1).width, ctx.measureText(line2).width) + 16;
-          const th = 30;
-          ctx.fillStyle = 'rgba(4, 11, 24, 0.9)';
-          roundRectPath(ctx, bx - tw * 0.5, by - th * 0.5, tw, th, 6);
-          ctx.fill();
-          ctx.strokeStyle = color;
-          ctx.lineWidth = 1.1;
-          ctx.stroke();
-          ctx.fillStyle = color;
-          ctx.textAlign = 'center';
-          ctx.fillText(line1, bx, by - 2);
-          ctx.fillStyle = '#cbd5e1';
-          ctx.font = '600 9.5px "JetBrains Mono", monospace';
-          ctx.fillText(line2, bx, by + 10);
-        };
-
-        const midAlleyY = (upperY + cardH + lowerY) * 0.5;
-        const leftMidX = clamp((leftX + cardW + tankX) * 0.5, leftX + 76, tankX - 74);
-        const rightMidX = clamp((tankX + tankW + rightX) * 0.5, tankX + tankW + 74, rightX + cardW - 76);
-
-        drawFormulaBadge(
-          (leftX + habX) * 0.5,
-          habY + 26,
-          '2H₂O → 2H₂ + O₂',
-          `O₂ +${rateO2MolH.toFixed(1)} mol/h`,
-          '#4ade80'
-        );
-
-        drawFormulaBadge(
-          (habX + habW + rightX + cardW) * 0.5,
-          habY + 26,
-          'CO₂ 分子筛吸附',
-          `-${rateCo2MolH.toFixed(1)} mol/h`,
-          '#fbbf24'
-        );
-
-        drawFormulaBadge(
-          leftMidX,
-          midAlleyY - 6,
-          'CO₂ + 4H₂ → CH₄ + 2H₂O',
-          `合成水 +${rateSabWaterMolH.toFixed(1)} mol/h`,
-          '#c084fc'
-        );
-
-        drawFormulaBadge(
-          rightMidX,
-          midAlleyY - 6,
-          '冷凝 + 尿液蒸馏',
-          `回水 +${rateWrsLH.toFixed(2)} L/h`,
-          '#38bdf8'
-        );
-
-        // Vector flow arrows showing closed-loop direction
-        drawVectorArrow(
-          ctx,
-          leftX + cardW * 0.5,
-          upperY - 6,
-          leftX + cardW * 0.5,
-          upperY - 30,
-          '#4ade80',
-          'O₂'
-        );
-        drawVectorArrow(
-          ctx,
-          rightX + cardW * 0.5,
-          upperY - 30,
-          rightX + cardW * 0.5,
-          upperY - 6,
-          '#fb923c',
-          'CO₂'
-        );
-        drawVectorArrow(
-          ctx,
-          leftX + cardW * 0.35,
-          upperY + cardH + 6,
-          leftX + cardW * 0.35,
-          upperY + cardH + 28,
-          '#fbbf24',
-          '4H₂'
-        );
-        ctx.restore();
-      }
-
-      particles.draw(ctx);
-    };
-
-    // --- Canvas Pointer Interaction ---
-    const getCanvasCoords = (e: PointerEvent | MouseEvent) => {
-      const rect = canvas.getBoundingClientRect();
-      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
-    };
-
-    const handlePointerMove = (e: PointerEvent) => {
-      const { x, y } = getCanvasCoords(e);
-      let found: UnitId | null = null;
-      let overClickable = false;
-      for (const box of hitBoxes) {
-        if (
-          box.actionRect &&
-          x >= box.actionRect.x &&
-          x <= box.actionRect.x + box.actionRect.w &&
-          y >= box.actionRect.y &&
-          y <= box.actionRect.y + box.actionRect.h
-        ) {
-          overClickable = true;
-          found = box.unit;
-          break;
-        }
-        if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) {
-          found = box.unit;
-          overClickable = true;
-          break;
-        }
-      }
-      hoverUnit = found;
-      canvas.style.cursor = overClickable ? 'pointer' : 'default';
-    };
-
-    const handlePointerDown = (e: PointerEvent) => {
-      if (paused || completed) return;
-      const { x, y } = getCanvasCoords(e);
-      for (const box of hitBoxes) {
-        if (
-          box.actionRect &&
-          x >= box.actionRect.x &&
-          x <= box.actionRect.x + box.actionRect.w &&
-          y >= box.actionRect.y &&
-          y <= box.actionRect.y + box.actionRect.h
-        ) {
-          if (box.actionRect.kind === 'regen') triggerSieveRegen();
-          else triggerCatalystCool();
-          return;
-        }
-        if (Math.hypot(x - box.minusX, y - box.minusY) <= box.btnR) {
-          setUnitNotch(box.unit, notches[box.unit] - 1);
-          return;
-        }
-        if (Math.hypot(x - box.plusX, y - box.plusY) <= box.btnR) {
-          setUnitNotch(box.unit, notches[box.unit] + 1);
-          return;
-        }
-        if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) {
-          // Right click steps down; left click cycles 0 -> 33 -> 66 -> 100 -> 0
-          if (e.button === 2) {
-            setUnitNotch(box.unit, notches[box.unit] - 1);
+      // 2. Check clicking a BeiDou satellite
+      for (const sat of sats) {
+        if (dist(x, y, sat.x, sat.y) <= 32) {
+          if (sat.selected) {
+            sat.selected = false;
+            host.audio.playSwitch();
           } else {
-            const next = (notches[box.unit] + 1) % NOTCHES.length;
-            if (!setUnitNotch(box.unit, next) && notches[box.unit] > 0) {
-              // If power cap blocked increasing, allow cycling down to 0 cleanly on second thought? Keep explicit minus/click
+            const curSel = sats.filter((s) => s.selected).length;
+            if (curSel >= 4) {
+              host.audio.playWarning();
+              addNote(sat.x, sat.y - 24, '最多同时追踪 4 颗星，先取消一颗', '#fbbf24');
+            } else {
+              sat.selected = true;
+              host.audio.playClick();
             }
           }
           return;
         }
       }
-    };
 
-    const handleContextMenu = (e: MouseEvent) => {
-      e.preventDefault();
-    };
-
-    // Keyboard controls (strictly avoiding 1-8, Tab, Esc, V, R, M, F, ?)
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (paused || completed) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-
-      const k = e.key.toLowerCase();
-      if (k === 'q') {
-        e.preventDefault();
-        setUnitNotch('ogs', notches.ogs + 1);
-      } else if (k === 'a') {
-        e.preventDefault();
-        setUnitNotch('ogs', notches.ogs - 1);
-      } else if (k === 'w') {
-        e.preventDefault();
-        setUnitNotch('cdra', notches.cdra + 1);
-      } else if (k === 's') {
-        e.preventDefault();
-        setUnitNotch('cdra', notches.cdra - 1);
-      } else if (k === 'e') {
-        e.preventDefault();
-        setUnitNotch('sabatier', notches.sabatier + 1);
-      } else if (k === 'd') {
-        e.preventDefault();
-        setUnitNotch('sabatier', notches.sabatier - 1);
-      } else if (k === 't' || k === 'z') {
-        e.preventDefault();
-        setUnitNotch('wrs', notches.wrs + 1);
-      } else if (k === 'g' || k === 'x') {
-        e.preventDefault();
-        setUnitNotch('wrs', notches.wrs - 1);
-      } else if (e.code === 'Space') {
-        e.preventDefault();
-        // Prioritize whichever maintenance action is most urgent
-        if (cfg.hasOverheat && sabTemp >= 445 && coolCooldown <= 0) {
-          triggerCatalystCool();
-        } else if (cfg.sieveSatRate > 0 && sieveSat >= 0.25 && sieveRegenTimer <= 0) {
-          triggerSieveRegen();
-        } else if (cfg.hasOverheat && coolCooldown <= 0) {
-          triggerCatalystCool();
+      // 3. Clicking the locked emerald target crosshair also triggers lock!
+      if (canLockNow && activeTarget) {
+        const tp = getTargetCanvasPos(mr);
+        if (dist(x, y, tp.x, tp.y) <= 44) {
+          attemptLockFix();
         }
       }
     };
 
-    canvas.addEventListener('pointermove', handlePointerMove);
-    canvas.addEventListener('pointerdown', handlePointerDown);
-    canvas.addEventListener('contextmenu', handleContextMenu);
-    window.addEventListener('keydown', handleKeyDown);
+    const onPointerMove = (e: PointerEvent) => {
+      const { x, y } = getCanvasPos(e);
+      const { width, height } = hi.getSize();
+      const mr = getMapRect(width, height);
 
-    resetLevel(levelIndex);
-
-    const loop = (ts: number) => {
-      if (destroyed) return;
-      const dt = clamp((ts - lastTs) / 1000, 0, 0.05);
-      lastTs = ts;
-      animTime += dt;
-
-      if (!paused && !completed) {
-        stepSimulation(dt);
+      if (draggingVernier) {
+        updateVernierFromX(x, mr);
+        return;
       }
-      render();
-      rafId = requestAnimationFrame(loop);
+
+      hoveredSatId = null;
+      for (const sat of sats) {
+        if (dist(x, y, sat.x, sat.y) <= 32) {
+          hoveredSatId = sat.id;
+          break;
+        }
+      }
+      const onVernier =
+        x >= mr.vernierX &&
+        x <= mr.vernierX + mr.vernierW &&
+        y >= mr.vernierY &&
+        y <= mr.vernierY + mr.vernierH;
+      canvas.style.cursor = hoveredSatId ? 'pointer' : onVernier ? 'ew-resize' : 'default';
     };
+
+    const onPointerUp = () => {
+      draggingVernier = false;
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (finished || paused) return;
+      e.preventDefault();
+      const step = e.deltaY > 0 ? 7 : -7;
+      userClockOffsetNs = clamp(userClockOffsetNs + step, -220, 220);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (finished || paused) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      const k = e.key.toLowerCase();
+      keysHeld.add(k);
+      if (k === ' ') {
+        e.preventDefault();
+        attemptLockFix();
+      } else if (!e.repeat && (k === 'a' || k === 'arrowleft')) {
+        userClockOffsetNs = clamp(userClockOffsetNs - 10, -220, 220);
+      } else if (!e.repeat && (k === 'd' || k === 'arrowright')) {
+        userClockOffsetNs = clamp(userClockOffsetNs + 10, -220, 220);
+      } else if (k === 'q' && getCfg().hasIono) {
+        e.preventDefault();
+        dualFreqEnabled = !dualFreqEnabled;
+        host.audio.playSwitch();
+        updateDeckButtons();
+      } else if (k === 'e') {
+        e.preventDefault();
+        sats.forEach((s) => (s.selected = false));
+        host.audio.playSwitch();
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      keysHeld.delete(e.key.toLowerCase());
+    };
+
+    canvas.addEventListener('pointerdown', onPointerDown);
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+
+    // =========================================================================
+    // SIMULATION UPDATE
+    // =========================================================================
+
+    function stepSimulation(dt: number): void {
+      if (finished || paused) return;
+      const cfg = getCfg();
+      const { width, height } = hi.getSize();
+      const mr = getMapRect(width, height);
+
+      elapsed += dt;
+      timeLeft = Math.max(0, timeLeft - dt);
+      if (lockFlashTimer > 0) lockFlashTimer = Math.max(0, lockFlashTimer - dt);
+
+      if (timeLeft <= 0) {
+        finishLevel(false);
+        return;
+      }
+
+      // Smooth keyboard clock-bias tuning (A/Left = shrink, D/Right = expand)
+      const tuneRate = 115; // ns per second
+      if (keysHeld.has('a') || keysHeld.has('arrowleft')) {
+        userClockOffsetNs = clamp(userClockOffsetNs - tuneRate * dt, -220, 220);
+      }
+      if (keysHeld.has('d') || keysHeld.has('arrowright')) {
+        userClockOffsetNs = clamp(userClockOffsetNs + tuneRate * dt, -220, 220);
+      }
+
+      // Advance orbiting BeiDou satellites smoothly around map perimeter
+      const rx = mr.w * 0.44;
+      const ry = (mr.h - 52) * 0.43;
+      for (const sat of sats) {
+        sat.orbitAngle += sat.orbitSpeed * dt;
+        sat.x = mr.cx + Math.cos(sat.orbitAngle) * rx * (sat.orbitRxFactor / 0.44);
+        sat.y = mr.cy + Math.sin(sat.orbitAngle) * ry * (sat.orbitRyFactor / 0.42);
+        // Smooth elevation variation (24°..78°)
+        sat.elevationDeg = Math.round(50 + 27 * Math.sin(sat.orbitAngle * 1.5 + sat.orbitSpeed * 30));
+      }
+
+      // Advance ionosphere fronts in L3
+      for (const fr of ionoFronts) {
+        fr.nx += fr.vx * dt;
+        if (fr.nx > 0.78) {
+          fr.nx = 0.78;
+          fr.vx = -Math.abs(fr.vx);
+        } else if (fr.nx < 0.22) {
+          fr.nx = 0.22;
+          fr.vx = Math.abs(fr.vx);
+        }
+      }
+
+      // Advance active target motion & patience
+      if (activeTarget) {
+        if (cfg.movingTargets) {
+          activeTarget.nx += activeTarget.vx * dt;
+          activeTarget.ny += activeTarget.vy * dt;
+          if (activeTarget.nx < 0.35 || activeTarget.nx > 0.65) activeTarget.vx *= -1;
+          if (activeTarget.ny < 0.32 || activeTarget.ny > 0.66) activeTarget.vy *= -1;
+          activeTarget.nx = clamp(activeTarget.nx, 0.35, 0.65);
+          activeTarget.ny = clamp(activeTarget.ny, 0.32, 0.66);
+        }
+        activeTarget.patience -= dt;
+        if (activeTarget.patience <= 0) {
+          missedFixes++;
+          combo = 0;
+          const tp = getTargetCanvasPos(mr);
+          addNote(tp.x, tp.y - 24, `${activeTarget.title} 信标超时失联`, '#f87171');
+          host.audio.playCritical();
+          spawnNextTarget();
+        }
+      }
+
+      const prevLock = canLockNow;
+      computeFixAndMetrics(mr);
+      if (!prevLock && canLockNow) {
+        host.audio.playBeep(960, 0.08);
+      }
+
+      particles.update(dt);
+      for (let i = notes.length - 1; i >= 0; i--) {
+        notes[i].y += notes[i].vy * dt;
+        notes[i].life -= dt;
+        if (notes[i].life <= 0) notes.splice(i, 1);
+      }
+
+      // Update Top-Right Telemetry
+      const selCnt = sats.filter((s) => s.selected).length;
+      host.hud.updateMetric('m1', {
+        value: `${fixesDone} / ${cfg.targetFixes}`,
+        ratio: fixesDone / cfg.targetFixes,
+        status: fixesDone >= cfg.targetFixes ? 'nominal' : 'info',
+      });
+      host.hud.updateMetric('m2', {
+        value: selCnt < 3 ? `已选 ${selCnt}/3 星` : `${computedErrorMeters.toFixed(2)} m`,
+        ratio: selCnt < 3 ? selCnt / 3 : clamp(1 - computedErrorMeters / 18, 0.05, 1),
+        status:
+          selCnt < 3
+            ? 'info'
+            : canLockNow
+            ? 'nominal'
+            : computedErrorMeters <= cfg.lockToleranceMeters * 2
+            ? 'caution'
+            : 'critical',
+      });
+      host.hud.updateMetric('m3', {
+        value: selCnt < 3 ? '—' : `${computedGdop.toFixed(2)}`,
+        ratio: selCnt < 3 ? 0 : clamp(1 - (computedGdop - 1.2) / 4, 0.08, 1),
+        status: selCnt < 3 ? 'info' : computedGdop <= cfg.gdopLimit ? 'nominal' : 'caution',
+      });
+      host.hud.updateMetric('m4', {
+        value: `${activeTarget ? Math.ceil(activeTarget.patience) : 0}s / ${Math.ceil(timeLeft)}s`,
+        ratio: timeLeft / cfg.timeLimit,
+        status: timeLeft <= 20 ? 'critical' : timeLeft <= 38 ? 'caution' : 'nominal',
+      });
+      updateDeckButtons();
+    }
+
+    // =========================================================================
+    // CANVAS RENDERING — TASTE-SKILL CARTOGRAPHIC GNSS RADAR COMMAND
+    // =========================================================================
+
+    function drawCartographicMap(w: number, h: number, mr: MapRect): void {
+      const cfg = getCfg();
+      const mapH = mr.h - 46;
+
+      // Deep neutral obsidian canvas ground (zero violet)
+      ctx.fillStyle = '#060a10';
+      ctx.fillRect(0, 0, w, h);
+      if (!isLowPerf()) {
+        starfield.draw(ctx, w, h, elapsed, elapsed * 0.3, 0);
+      }
+
+      // Main Architectural Map Viewport
+      ctx.save();
+      roundedRect(ctx, mr.x, mr.y, mr.w, mapH, 4);
+      ctx.fillStyle = '#091019';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.16)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.save();
+      ctx.clip();
+
+      // Subtle cool studio radial glow centered on map
+      const glow = ctx.createRadialGradient(mr.cx, mr.cy, 20, mr.cx, mr.cy, mr.w * 0.56);
+      glow.addColorStop(0, 'rgba(34, 197, 94, 0.065)');
+      glow.addColorStop(0.5, 'rgba(14, 34, 54, 0.16)');
+      glow.addColorStop(1, 'rgba(9, 16, 25, 0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(mr.x, mr.y, mr.w, mapH);
+
+      // Precision Lat/Lon Grid & `+` Registration Marks
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.075)';
+      ctx.lineWidth = 1;
+      const gStep = 64;
+      for (let gx = mr.x + gStep; gx < mr.x + mr.w; gx += gStep) {
+        ctx.beginPath();
+        ctx.moveTo(gx, mr.y);
+        ctx.lineTo(gx, mr.y + mapH);
+        ctx.stroke();
+      }
+      for (let gy = mr.y + gStep; gy < mr.y + mapH; gy += gStep) {
+        ctx.beginPath();
+        ctx.moveTo(mr.x, gy);
+        ctx.lineTo(mr.x + mr.w, gy);
+        ctx.stroke();
+      }
+
+      // Map Environment Features
+      if (cfg.mapStyle === 'mountain') {
+        // Topographic Contour Loops (Mountain Ridge + Coastal Bay)
+        ctx.strokeStyle = 'rgba(52, 211, 153, 0.14)';
+        ctx.lineWidth = 1;
+        const peaks = [
+          { x: mr.x + mr.w * 0.28, y: mr.y + mapH * 0.36, r: 96 },
+          { x: mr.x + mr.w * 0.7, y: mr.y + mapH * 0.62, r: 108 },
+        ];
+        for (const pk of peaks) {
+          for (let ring = 1; ring <= 4; ring++) {
+            ctx.beginPath();
+            ctx.ellipse(pk.x, pk.y, pk.r * (ring / 4), pk.r * 0.68 * (ring / 4), 0.35, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
+        // Coastal channel
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.22)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(mr.x, mr.y + mapH * 0.78);
+        ctx.bezierCurveTo(
+          mr.x + mr.w * 0.3,
+          mr.y + mapH * 0.66,
+          mr.x + mr.w * 0.65,
+          mr.y + mapH * 0.86,
+          mr.x + mr.w,
+          mr.y + mapH * 0.72
+        );
+        ctx.stroke();
+      } else {
+        // City Road Arterials & CBD High-Rise Towers (real multipath obstacles!)
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.15)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(mr.x + mr.w * 0.48, mr.y);
+        ctx.lineTo(mr.x + mr.w * 0.48, mr.y + mapH);
+        ctx.moveTo(mr.x, mr.y + mapH * 0.48);
+        ctx.lineTo(mr.x + mr.w, mr.y + mapH * 0.48);
+        ctx.stroke();
+
+        for (const b of CBD_BUILDINGS) {
+          const bx = mr.x + b.nx * mr.w;
+          const by = mr.y + b.ny * mapH;
+          const bw = b.nw * mr.w;
+          const bh = b.nh * mapH;
+
+          // Architectural 3D-hint offset roof + crisp hairline
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+          ctx.fillRect(bx + 5, by + 5, bw, bh);
+          ctx.fillStyle = '#152030';
+          ctx.fillRect(bx, by, bw, bh);
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.34)';
+          ctx.lineWidth = 1.2;
+          ctx.strokeRect(bx, by, bw, bh);
+
+          ctx.fillStyle = 'rgba(148, 163, 184, 0.72)';
+          ctx.font = '700 11.5px "Saira", "Noto Sans SC", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(`高楼 ${b.heightFloors}F`, bx + bw * 0.5, by + bh * 0.5);
+        }
+      }
+
+      // Ionosphere Disturbance Fronts (Level 3)
+      for (const fr of ionoFronts) {
+        const fx = mr.x + fr.nx * mr.w;
+        const fy = mr.y + fr.ny * mapH;
+        const frx = fr.rxNorm * mr.w;
+        const fry = fr.ryNorm * mapH;
+        const grad = ctx.createRadialGradient(fx, fy, 4, fx, fy, frx);
+        grad.addColorStop(
+          0,
+          dualFreqEnabled ? 'rgba(34, 197, 94, 0.1)' : 'rgba(245, 158, 11, 0.24)'
+        );
+        grad.addColorStop(1, 'rgba(245, 158, 11, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.ellipse(fx, fy, frx, fry, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = dualFreqEnabled
+          ? 'rgba(74, 222, 128, 0.35)'
+          : 'rgba(245, 158, 11, 0.55)';
+        ctx.setLineDash([5, 4]);
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.ellipse(fx, fy, frx, fry, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = dualFreqEnabled ? '#86efac' : '#fde68a';
+        ctx.font = '700 11.5px "Saira", "Noto Sans SC", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(
+          dualFreqEnabled ? '双频已消除电离层延迟' : '电离层延迟区 (按 Q 开双频)',
+          fx,
+          fy - fry - 4
+        );
+      }
+
+      // Sky-View Satellite Orbital Track Ring
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 6]);
+      ctx.beginPath();
+      ctx.ellipse(mr.cx, mr.cy, mr.w * 0.44, (mr.h - 52) * 0.43, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // ---- Draw Trilateration Ranging Circles & Signal Lines for Selected Satellites ----
+      const tPos = getTargetCanvasPos(mr);
+      const residualClockNs = activeTarget ? activeTarget.initialClockBiasNs + userClockOffsetNs : 0;
+      const clockPxOffset = residualClockNs * 0.28; // visual radius expansion/contraction
+
+      for (const sat of sats) {
+        if (!sat.selected) continue;
+        const trueDist = dist(sat.x, sat.y, tPos.x, tPos.y);
+        const measuredR = Math.max(24, trueDist + clockPxOffset + sat.multipathBiasPx + sat.ionoBiasPx);
+        const hasIssue = sat.multipath || (sat.ionoAffected && !dualFreqEnabled);
+
+        // Signal line (straight or bent multipath reflection!)
+        ctx.save();
+        if (sat.multipath && sat.reflectPt) {
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.78)';
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(sat.x, sat.y);
+          ctx.lineTo(sat.reflectPt.x, sat.reflectPt.y);
+          ctx.lineTo(tPos.x, tPos.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          // Reflection bounce spark marker
+          ctx.fillStyle = '#f59e0b';
+          ctx.beginPath();
+          ctx.arc(sat.reflectPt.x, sat.reflectPt.y, 4, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.strokeStyle = hasIssue
+            ? 'rgba(245, 158, 11, 0.42)'
+            : canLockNow
+            ? 'rgba(34, 197, 94, 0.45)'
+            : 'rgba(56, 189, 248, 0.3)';
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([3, 5]);
+          ctx.beginPath();
+          ctx.moveTo(sat.x, sat.y);
+          ctx.lineTo(tPos.x, tPos.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        // THE TRILATERATION RANGING CIRCLE (centered at Satellite, radius = measured pseudorange!)
+        ctx.strokeStyle = hasIssue
+          ? 'rgba(245, 158, 11, 0.85)'
+          : canLockNow
+          ? 'rgba(34, 197, 94, 0.92)'
+          : 'rgba(56, 189, 248, 0.72)';
+        ctx.lineWidth = canLockNow ? 2.1 : 1.5;
+        ctx.beginPath();
+        ctx.arc(sat.x, sat.y, measuredR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Physics overlay: Range distance annotation along line
+        if (physicsOverlay) {
+          const mx = lerp(sat.x, tPos.x, 0.42);
+          const my = lerp(sat.y, tPos.y, 0.42);
+          const txt = sat.multipath
+            ? '多径反射 +30m'
+            : sat.ionoAffected && !dualFreqEnabled
+            ? '电离层延迟 +22m'
+            : `ρ ${(20200 + measuredR * 0.4).toFixed(0)}km`;
+          ctx.font = '700 11.5px "Saira", "Noto Sans SC", sans-serif';
+          const tw = ctx.measureText(txt).width + 10;
+          roundedRect(ctx, mx - tw * 0.5, my - 9, tw, 18, 2);
+          ctx.fillStyle = 'rgba(9, 16, 25, 0.9)';
+          ctx.fill();
+          ctx.strokeStyle = hasIssue ? '#f59e0b' : 'rgba(56, 189, 248, 0.4)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.fillStyle = hasIssue ? '#fde68a' : '#bae6fd';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(txt, mx, my);
+        }
+        ctx.restore();
+      }
+
+      // ---- Draw Active Distress / Navigation Target & Estimated GNSS Fix Reticle ----
+      if (activeTarget) {
+        // Subtle distress ping area around true target
+        const pingR = 14 + ((elapsed * 20) % 24);
+        const pingA = clamp(1 - (pingR - 14) / 24, 0, 1);
+        ctx.strokeStyle = canLockNow
+          ? `rgba(34, 197, 94, ${(pingA * 0.85).toFixed(2)})`
+          : `rgba(248, 250, 252, ${(pingA * 0.45).toFixed(2)})`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(tPos.x, tPos.y, pingR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // True target icon marker
+        ctx.fillStyle = canLockNow ? '#22c55e' : '#e2e8f0';
+        ctx.beginPath();
+        ctx.arc(tPos.x, tPos.y, 5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Target mission pill cleanly underneath
+        const missionLabel = `${activeTarget.title} · ${Math.ceil(activeTarget.patience)}s`;
+        ctx.font = '700 13px "Saira", "Noto Sans SC", sans-serif';
+        const mw = ctx.measureText(missionLabel).width + 18;
+        roundedRect(ctx, tPos.x - mw * 0.5, tPos.y + 16, mw, 24, 2);
+        ctx.fillStyle = 'rgba(9, 16, 25, 0.92)';
+        ctx.fill();
+        ctx.strokeStyle = canLockNow ? '#22c55e' : 'rgba(226, 232, 240, 0.32)';
+        ctx.lineWidth = canLockNow ? 1.6 : 1;
+        ctx.stroke();
+        ctx.fillStyle = canLockNow ? '#86efac' : '#f8fafc';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(missionLabel, tPos.x, tPos.y + 28);
+
+        // Computed GNSS Fix Crosshair + Error Circle
+        if (estimatedFix.valid) {
+          const errR = clamp(computedErrorMeters * 4.5, 8, 56);
+          ctx.save();
+          ctx.translate(estimatedFix.x, estimatedFix.y);
+          ctx.strokeStyle = canLockNow ? '#22c55e' : '#f59e0b';
+          ctx.lineWidth = canLockNow ? 2 : 1.4;
+          ctx.beginPath();
+          ctx.arc(0, 0, errR, 0, Math.PI * 2);
+          ctx.stroke();
+          // Crosshair ticks
+          ctx.beginPath();
+          ctx.moveTo(-errR - 6, 0);
+          ctx.lineTo(-4, 0);
+          ctx.moveTo(4, 0);
+          ctx.lineTo(errR + 6, 0);
+          ctx.moveTo(0, -errR - 6);
+          ctx.lineTo(0, -4);
+          ctx.moveTo(0, 4);
+          ctx.lineTo(0, errR + 6);
+          ctx.stroke();
+
+          if (canLockNow) {
+            const lockTxt = `误差 ${computedErrorMeters.toFixed(2)}m · 点击/按Space锁定`;
+            ctx.font = '800 13px "Saira", "Noto Sans SC", sans-serif';
+            const lw = ctx.measureText(lockTxt).width + 16;
+            roundedRect(ctx, -lw * 0.5, -errR - 30, lw, 22, 2);
+            ctx.fillStyle = '#14532d';
+            ctx.fill();
+            ctx.strokeStyle = '#22c55e';
+            ctx.lineWidth = 1.4;
+            ctx.stroke();
+            ctx.fillStyle = '#dcfce7';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(lockTxt, 0, -errR - 19);
+          }
+          ctx.restore();
+        }
+      }
+
+      // ---- Draw Orbiting BeiDou Satellites ----
+      for (const sat of sats) {
+        const isHov = sat.id === hoveredSatId;
+        const issue = sat.selected && (sat.multipath || (sat.ionoAffected && !dualFreqEnabled));
+        ctx.save();
+        ctx.translate(sat.x, sat.y);
+
+        if (sat.selected || isHov) {
+          ctx.strokeStyle = issue ? '#f59e0b' : sat.selected ? '#22c55e' : '#fffa00';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.arc(0, 0, 23, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        // Gridded Solar Wings
+        for (const sx of [-22, 8]) {
+          ctx.fillStyle = '#0f294a';
+          ctx.fillRect(sx, -5, 14, 10);
+          ctx.strokeStyle = sat.selected ? '#4ade80' : '#38bdf8';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(sx, -5, 14, 10);
+        }
+        // Gold-titanium BeiDou Bus
+        ctx.fillStyle = sat.selected ? '#14532d' : '#1e293b';
+        ctx.strokeStyle = issue ? '#f59e0b' : sat.selected ? '#22c55e' : '#94a3b8';
+        ctx.lineWidth = 1.5;
+        roundedRect(ctx, -7.5, -7.5, 15, 15, 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = issue ? '#f59e0b' : sat.selected ? '#4ade80' : '#cbd5e1';
+        ctx.beginPath();
+        ctx.arc(0, 0, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Satellite Name + Elevation Badge
+        const label = `${sat.label} · 仰角${sat.elevationDeg}°`;
+        ctx.font = '700 12px "Saira", "Noto Sans SC", sans-serif';
+        const tw = ctx.measureText(label).width + 10;
+        const ly = sat.y > mr.cy ? 21 : -21;
+        roundedRect(ctx, -tw * 0.5, ly - 9, tw, 18, 2);
+        ctx.fillStyle = 'rgba(9, 16, 25, 0.92)';
+        ctx.fill();
+        ctx.strokeStyle = issue ? '#f59e0b' : sat.selected ? '#22c55e' : 'rgba(148, 163, 184, 0.28)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = issue ? '#fde68a' : sat.selected ? '#86efac' : '#e2e8f0';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, 0, ly);
+
+        ctx.restore();
+      }
+
+      // Centered Top Skyplot Watermark (clean open space between left objective & right telemetry)
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.56)';
+      ctx.font = '600 11.5px "Saira", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText('BEIDOU-3 MEO/IGSO SKYPLOT · 39.92°N 116.40°E', mr.cx, mr.y + 10);
+
+      ctx.restore(); // end map clip
+
+      // ---- Precision Nanosecond Clock-Bias Vernier Calibration Bar (Below Map, Above Endfield Deck) ----
+      roundedRect(ctx, mr.vernierX, mr.vernierY, mr.vernierW, mr.vernierH, 3);
+      ctx.fillStyle = 'rgba(13, 20, 30, 0.94)';
+      ctx.fill();
+      ctx.strokeStyle = canLockNow ? '#22c55e' : 'rgba(148, 163, 184, 0.28)';
+      ctx.lineWidth = canLockNow ? 1.5 : 1;
+      ctx.stroke();
+
+      // Track & Ticks
+      const trackX = mr.vernierX + 18;
+      const trackW = mr.vernierW - 36;
+      const trackY = mr.vernierY + 25;
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(trackX, trackY);
+      ctx.lineTo(trackX + trackW, trackY);
+      ctx.stroke();
+
+      for (let t = -4; t <= 4; t++) {
+        const tx = trackX + ((t + 4) / 8) * trackW;
+        ctx.strokeStyle = t === 0 ? '#94a3b8' : 'rgba(148, 163, 184, 0.25)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(tx, trackY - 5);
+        ctx.lineTo(tx, trackY + 5);
+        ctx.stroke();
+      }
+
+      // Movable Vernier Thumb
+      const norm = clamp((userClockOffsetNs + 220) / 440, 0, 1);
+      const thumbX = trackX + norm * trackW;
+      ctx.fillStyle = canLockNow ? '#22c55e' : '#38bdf8';
+      ctx.fillRect(thumbX - 6, trackY - 8, 12, 16);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(thumbX - 6, trackY - 8, 12, 16);
+
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '700 12px "Saira", "Noto Sans SC", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText('原子钟纳秒校准（拖动 / 滚轮 / A·D）', mr.vernierX + 12, mr.vernierY + 5);
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = canLockNow ? '#4ade80' : '#7dd3fc';
+      const signStr = userClockOffsetNs >= 0 ? '+' : '';
+      ctx.fillText(`补偿 ${signStr}${Math.round(userClockOffsetNs)} ns`, mr.vernierX + mr.vernierW - 12, mr.vernierY + 5);
+
+      ctx.restore();
+    }
+
+    function drawNotes(): void {
+      particles.draw(ctx);
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '700 13.5px "Saira", "Noto Sans SC", sans-serif';
+      for (const n of notes) {
+        const a = clamp(n.life / (n.maxLife * 0.45), 0, 1);
+        ctx.globalAlpha = a;
+        const tw = ctx.measureText(n.text).width + 20;
+        roundedRect(ctx, n.x - tw * 0.5, n.y - 13, tw, 26, 2);
+        ctx.fillStyle = 'rgba(9, 14, 23, 0.94)';
+        ctx.fill();
+        ctx.strokeStyle = n.color;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.fillStyle = n.color;
+        ctx.fillText(n.text, n.x, n.y);
+      }
+      ctx.restore();
+    }
+
+    function renderFrame(): void {
+      const { width, height } = hi.getSize();
+      const mr = getMapRect(width, height);
+      drawCartographicMap(width, height, mr);
+      drawNotes();
+    }
+
+    function loop(now: number): void {
+      if (destroyed) return;
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      lastTs = now;
+      stepSimulation(dt);
+      renderFrame();
+      rafId = requestAnimationFrame(loop);
+    }
+
+    initLevel(levelIndex);
     rafId = requestAnimationFrame(loop);
 
     return {
-      destroy() {
+      destroy(): void {
         destroyed = true;
         cancelAnimationFrame(rafId);
-        canvas.removeEventListener('pointermove', handlePointerMove);
-        canvas.removeEventListener('pointerdown', handlePointerDown);
-        canvas.removeEventListener('contextmenu', handleContextMenu);
-        window.removeEventListener('keydown', handleKeyDown);
-        host.hud.clearTactileDeck();
-        canvasHandle.destroy();
+        canvas.removeEventListener('pointerdown', onPointerDown);
+        canvas.removeEventListener('wheel', onWheel);
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('keydown', onKeyDown);
+        window.removeEventListener('keyup', onKeyUp);
+        hi.destroy();
       },
-      setLevel(idx: number) {
-        resetLevel(idx);
+      setLevel(nextLevel: number): void {
+        initLevel(nextLevel);
       },
-      restart() {
-        resetLevel(levelIndex);
+      restart(): void {
+        initLevel(levelIndex);
       },
-      setPaused(p: boolean) {
+      setPaused(p: boolean): void {
         paused = p;
-        lastTs = performance.now();
       },
-      setPhysicsOverlay(enabled: boolean) {
+      setPhysicsOverlay(enabled: boolean): void {
         physicsOverlay = enabled;
       },
     };

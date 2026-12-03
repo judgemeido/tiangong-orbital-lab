@@ -49,11 +49,10 @@ export class QuickDock {
   private render(): void {
     this.element.innerHTML = '';
 
-    // Brand / Hub Home button (Augmented-UI Chamfered Frame)
+    // Brand / Hub Home button
     this.homeBtn = document.createElement('button');
     this.homeBtn.className = 'dock-brand is-active';
     this.homeBtn.type = 'button';
-    this.homeBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
     this.homeBtn.title = '返回空间站全景中枢 (Esc)';
     this.homeBtn.innerHTML = `
       <span class="dock-brand-emblem">${UI_ICONS.station}</span>
@@ -68,14 +67,13 @@ export class QuickDock {
     });
     this.element.appendChild(this.homeBtn);
 
-    // 8 Game Quick-Switch Pills (Augmented-UI + Custom SVG Icons)
+    // 8 Game Quick-Switch Pills (Custom SVG Icons)
     const modulesRow = document.createElement('div');
     modulesRow.className = 'dock-modules';
     for (const meta of this.metas) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'dock-pill';
-      btn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
       btn.style.setProperty('--pill-accent', meta.accent);
       btn.dataset.gameId = meta.id;
       btn.title = `${meta.number} ${meta.title}（${meta.moduleName}）· 快捷键 ${Number(meta.number)}`;
@@ -108,9 +106,8 @@ export class QuickDock {
     const codexBtn = document.createElement('button');
     codexBtn.type = 'button';
     codexBtn.className = 'dock-icon-btn is-accent';
-    codexBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
     codexBtn.title = '打开航天科普档案馆 (Tab)';
-    codexBtn.innerHTML = `<span class="ui-svg-icon">${UI_ICONS.codex}</span><span>科普档案</span><span class="mono-num dock-key-hint" style="opacity:.75;font-size:10.5px">TAB</span>`;
+    codexBtn.innerHTML = `<span class="ui-svg-icon">${UI_ICONS.codex}</span><span>科普档案</span><span class="mono-num dock-key-hint" style="opacity:.75">TAB</span>`;
     codexBtn.addEventListener('click', () => {
       this.audio.playClick();
       this.cb.onOpenCodex();
@@ -120,7 +117,6 @@ export class QuickDock {
     this.perfBtn = document.createElement('button');
     this.perfBtn.type = 'button';
     this.perfBtn.className = 'dock-icon-btn dock-perf-btn';
-    this.perfBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
     this.perfBtn.addEventListener('click', () => {
       this.audio.playSwitch();
       this.cb.onTogglePerf();
@@ -131,7 +127,6 @@ export class QuickDock {
     this.muteBtn = document.createElement('button');
     this.muteBtn.type = 'button';
     this.muteBtn.className = 'dock-icon-btn';
-    this.muteBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
     this.muteBtn.title = '切换音效静音 (M)';
     this.muteBtn.addEventListener('click', () => {
       this.cb.onToggleMute();
@@ -142,7 +137,6 @@ export class QuickDock {
     const fsBtn = document.createElement('button');
     fsBtn.type = 'button';
     fsBtn.className = 'dock-icon-btn';
-    fsBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
     fsBtn.title = '切换全屏沉浸模式 (F)';
     fsBtn.setAttribute('aria-label', '全屏模式');
     fsBtn.innerHTML = `<span class="ui-svg-icon">${UI_ICONS.fullscreen}</span>`;

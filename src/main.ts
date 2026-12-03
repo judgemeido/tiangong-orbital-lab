@@ -2,6 +2,7 @@ import 'augmented-ui/augmented-ui.min.css';
 import './styles/tokens.css';
 import './styles/shell.css';
 import './styles/hud.css';
+import './styles/endfield-buttons.css';
 
 import { AudioEngine } from './core/audio-engine';
 import type { GameHostAPI, GameId, GameInstance, GameModule, GameResult } from './core/game-interface';

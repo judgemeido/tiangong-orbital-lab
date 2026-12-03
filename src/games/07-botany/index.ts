@@ -1,16 +1,10 @@
 import {
   clamp,
-  dist,
-  drawVectorArrow,
   lerp,
   ParticleSystem,
   setupHiDPICanvas,
-  StarfieldRenderer,
+  type HiDPICanvasHandle,
 } from '../../core/canvas-utils';
-import {
-  drawBakedBackdrop,
-  getMLIPattern,
-} from '../../core/materials';
 import type {
   GameHostAPI,
   GameInstance,
@@ -20,1927 +14,2136 @@ import type {
   MetricStatus,
 } from '../../core/game-interface';
 
-interface StemNode {
-  xNorm: number; // 0..1 inside cabinet width
-  yNorm: number; // 0 (root tray) .. 1 (top growth ceiling)
-  growthAt: number; // 0..1
-  leafSeed: number;
-}
+type SensorBand = 'rgb' | 'ir' | 'sar';
+type EnvZoneKind = 'night' | 'cloud';
+type TargetVisualKind =
+  | 'cargo-ship'
+  | 'sea-bridge'
+  | 'oil-slick'
+  | 'wind-farm'
+  | 'wildfire'
+  | 'geothermal'
+  | 'night-vessel'
+  | 'flood-levee'
+  | 'typhoon-eye'
+  | 'storm-tanker';
 
-interface WaterGlobule {
+interface EnvZone {
   id: number;
-  xNorm: number;
-  yNorm: number; // 0 (tray) .. 1 (top rail)
-  vx: number;
-  vy: number;
-  radius: number;
-  phase: number;
-  age: number;
-  capturing: boolean;
+  kind: EnvZoneKind;
+  worldY: number; // world Y along ground track (increases upward as ground scrolls down)
+  height: number; // thickness in world px
+  xNorm: number; // center X 0..1 (for cloud deck; night spans full width)
+  widthNorm: number; // width fraction (for cloud deck)
+  seed: number;
 }
 
-interface StageSpec {
-  name: string;
-  minGrowth: number;
-  idealRedMin: number;
-  idealRedMax: number;
-  spectrumHint: string;
+interface GroundTarget {
+  id: number;
+  code: string;
+  label: string;
+  requiredBand: SensorBand;
+  visual: TargetVisualKind;
+  xNorm: number; // 0.14..0.86 inside stage width
+  worldY: number;
+  captured: boolean;
+  missed: boolean;
+  captureFlash: number;
+  tempC?: number; // thermal signature for IR targets
+  heading: number;
+  seed: number;
 }
 
-const WHEAT_STAGES: StageSpec[] = [
-  {
-    name: '萌发',
-    minGrowth: 0,
-    idealRedMin: 0.12,
-    idealRedMax: 0.44,
-    spectrumHint: '蓝光主导 (450nm) 促萌发壮茎',
-  },
-  {
-    name: '拔节',
-    minGrowth: 0.25,
-    idealRedMin: 0.18,
-    idealRedMax: 0.48,
-    spectrumHint: '蓝光偏高 (450nm) 防止徒长',
-  },
-  {
-    name: '抽穗开花',
-    minGrowth: 0.55,
-    idealRedMin: 0.58,
-    idealRedMax: 0.92,
-    spectrumHint: '切换红光主导 (660nm) 促抽穗开花',
-  },
-  {
-    name: '成熟结籽',
-    minGrowth: 0.80,
-    idealRedMin: 0.62,
-    idealRedMax: 0.96,
-    spectrumHint: '红光主导 (660nm) 加速灌浆结籽',
-  },
-];
-
-const ARABIDOPSIS_STAGES: StageSpec[] = [
-  {
-    name: '萌发',
-    minGrowth: 0,
-    idealRedMin: 0.18,
-    idealRedMax: 0.62,
-    spectrumHint: '蓝红均衡光谱 促定向萌发',
-  },
-  {
-    name: '抽薹',
-    minGrowth: 0.35,
-    idealRedMin: 0.25,
-    idealRedMax: 0.68,
-    spectrumHint: '移动灯架利用向光性引导茎尖',
-  },
-  {
-    name: '现蕾开花',
-    minGrowth: 0.70,
-    idealRedMin: 0.42,
-    idealRedMax: 0.85,
-    spectrumHint: '适量红光促拟南芥白花盛放',
-  },
-];
-
-interface CabinetRect {
+interface CaptureStamp {
   x: number;
   y: number;
-  w: number;
-  h: number;
-  innerX: number;
-  innerY: number;
-  innerW: number;
-  innerH: number;
-  railY: number;
-  trayY: number;
-  trayH: number;
+  label: string;
+  band: SensorBand;
+  life: number;
+  maxLife: number;
 }
+
+interface FloatingBanner {
+  text: string;
+  tone: 'nominal' | 'caution' | 'critical' | 'info';
+  life: number;
+  maxLife: number;
+}
+
+interface LevelConfig {
+  index: number;
+  quota: number;
+  maxMissed: number;
+  timeLimit: number;
+  scrollSpeed: number; // world px / sec
+  bands: SensorBand[];
+  spawnIntervalPx: number;
+  codexId: string;
+}
+
+const BAND_META: Record<
+  SensorBand,
+  {
+    name: string;
+    short: string;
+    key: string;
+    wavelength: string;
+    resolution: string;
+    color: string;
+    tintBg: string;
+    desc: string;
+  }
+> = {
+  rgb: {
+    name: '可见光 RGB',
+    short: 'RGB',
+    key: 'Q',
+    wavelength: '450–700 nm',
+    resolution: '0.5 m',
+    color: '#38bdf8',
+    tintBg: 'rgba(14, 165, 233, 0.14)',
+    desc: '晴空高精度光学成像 · 遇夜暗/浓云失效',
+  },
+  ir: {
+    name: '热红外 IR',
+    short: 'IR',
+    key: 'W',
+    wavelength: '8–14 μm',
+    resolution: '2.0 m',
+    color: '#f59e0b',
+    tintBg: 'rgba(245, 158, 11, 0.14)',
+    desc: '夜视热辐射测温 · 锁定山火与地热异常',
+  },
+  sar: {
+    name: '穿云雷达 SAR',
+    short: 'SAR',
+    key: 'E',
+    wavelength: 'C-Band 5.4 GHz',
+    resolution: '1.0 m',
+    color: '#4ade80',
+    tintBg: 'rgba(74, 222, 128, 0.14)',
+    desc: '主动微波穿云透雾 · 全天候洪涝与台风测绘',
+  },
+};
+
+const LEVEL_CONFIGS: LevelConfig[] = [
+  {
+    index: 0,
+    quota: 6,
+    maxMissed: 3,
+    timeLimit: 95,
+    scrollSpeed: 72,
+    bands: ['rgb', 'ir'],
+    spawnIntervalPx: 385,
+    codexId: 'eo-thermal-ir',
+  },
+  {
+    index: 1,
+    quota: 8,
+    maxMissed: 3,
+    timeLimit: 105,
+    scrollSpeed: 84,
+    bands: ['rgb', 'sar'],
+    spawnIntervalPx: 370,
+    codexId: 'eo-sar-radar',
+  },
+  {
+    index: 2,
+    quota: 10,
+    maxMissed: 3,
+    timeLimit: 118,
+    scrollSpeed: 96,
+    bands: ['rgb', 'ir', 'sar'],
+    spawnIntervalPx: 355,
+    codexId: 'eo-multispectral',
+  },
+];
+
+const RGB_POOL: { label: string; visual: TargetVisualKind }[] = [
+  { label: '远洋集装箱货轮', visual: 'cargo-ship' },
+  { label: '跨海斜拉大桥', visual: 'sea-bridge' },
+  { label: '海面溢油漂移带', visual: 'oil-slick' },
+  { label: '近海风电阵列', visual: 'wind-farm' },
+];
+
+const IR_POOL: { label: string; visual: TargetVisualKind; tempC: number }[] = [
+  { label: '夜间林区山火点', visual: 'wildfire', tempC: 486 },
+  { label: '山谷地热异常带', visual: 'geothermal', tempC: 274 },
+  { label: '夜航轮机热特征', visual: 'night-vessel', tempC: 192 },
+];
+
+const SAR_POOL: { label: string; visual: TargetVisualKind }[] = [
+  { label: '洪涝决口堤坝', visual: 'flood-levee' },
+  { label: '台风眼壁风场', visual: 'typhoon-eye' },
+  { label: '云下遇险油轮', visual: 'storm-tanker' },
+];
 
 const META: GameMeta = {
   id: 'botany',
   number: '07',
-  shortTitle: '太空植物',
-  title: '微重力太空植物工坊',
-  enTitle: 'MICROGRAVITY BOTANY',
-  moduleName: '问天生物生态柜',
-  genre: '微生态策略培育',
-  tagline: '调控红蓝LED光谱、毛细滴灌与强制气流，完成太空从种子到种子培育',
+  shortTitle: '对地遥感',
+  title: '星载对地遥感测绘',
+  enTitle: 'EARTH OBSERVATION SAR',
+  moduleName: '问天对地观测平台',
+  genre: '多波段遥感抓拍',
+  tagline: '操控卫星侧摆取景框，在可见光、热红外与穿云 SAR 雷达间实时切换，完成全天候对地普查',
   accent: '#4ade80',
   hubAnchor: { x: 0.27, y: 0.52 },
   briefingSteps: [
     {
-      title: '向光性定向 + 红蓝光谱',
-      desc: '失重下植物失去重力方向感，移动顶部 LED 灯架以向光性引导茎尖生长；营养期偏蓝光(450nm)，开花结籽期切红光(660nm)。',
+      title: '卫星侧摆 · 对准过境目标',
+      desc: '移动鼠标或按 A / D 控制卫星左右侧摆（±32°），将中央多波段取景框平稳套住自上而下过境的地面目标。',
     },
     {
-      title: '多孔基质毛细微量滴灌',
-      desc: '将根部湿度保持在 45%–75% 绿区。切忌短时间狂按滴灌，否则表面张力会形成失重漂浮水球并闷坏根系；点击水球可抽吸回收。',
+      title: '按 Q / W / E 实时切换波段滤镜',
+      desc: '取景框内会实时呈现真实遥感物理成像：Q 可见光拍晴空地物；W 热红外穿透黑夜点亮山火热源；E 合成孔径雷达 (SAR) 直接穿透厚重台风云层暴露决口堤坝！',
     },
     {
-      title: '强制循环风机破除气膜',
-      desc: '微重力没有自然对流，叶片周围易形成缺 CO₂ 的灰白静止边界层；开启风机可吹散气膜恢复光合，但会略微加快水分蒸发。',
+      title: '焦点变绿即刻快门抓拍',
+      desc: '当目标进入取景框且波段匹配时，准星会锁定为翠绿色，点击画布或按 Space 触发高速快门完成测绘存档。',
     },
   ],
   controlsHint:
-    'A/D 或拖动灯架：移灯 ｜ Q/C 或滑块：红蓝光谱 ｜ Space：毛细滴灌 ｜ E：循环风机 ｜ 点击水球：抽吸回收',
+    '移动鼠标 / A·D 控制卫星侧摆 ｜ Q 可见光 RGB · W 热红外 IR · E 穿云雷达 SAR ｜ 左键点击 / Space 快门抓拍',
   levels: [
     {
       index: 0,
-      name: '拟南芥定向萌发',
-      subtitle: '向光性引导 + 毛细湿度稳控',
-      objective:
-        '移动顶部 LED 灯架，利用向光性引导拟南芥茎尖沿绿色光学通道生长，保持湿度 45–75% 培育至 100%',
+      name: '晴空与夜视',
+      subtitle: '可见光高分测绘与晨昏夜暗热红外侦察',
+      objective: '晴空用可见光 (Q)、夜暗区切热红外 (W) 探测隐蔽火点，完成 6 次精准遥感抓拍（漏拍 ≤ 3）',
     },
     {
       index: 1,
-      name: '矮秆小麦全周期结穗',
-      subtitle: '四阶段光谱切换 + 破除静止边界层',
-      objective:
-        '萌发/拔节期用蓝光壮苗，抽穗/结籽期切换红光促熟；及时开启循环风机吹散叶片灰白 CO₂ 静止气膜',
+      name: '台风穿云 SAR',
+      subtitle: '主动微波雷达穿透浓云探测灾情',
+      objective: '晴空用可见光 (Q)、台风浓云区切穿云雷达 SAR (E) 穿透云层，完成 8 次应急抓拍（漏拍 ≤ 3）',
     },
     {
       index: 2,
-      name: '密闭氧碳共生挑战',
-      subtitle: '动态热控蒸发 + 游离水球捕获',
-      objective:
-        '应对高代谢与舱温波动，及时点击回收漂浮水球、协调光谱与通风，以 >70% 活力收获 100% 成熟种子',
+      name: '全天候普查',
+      subtitle: '高速轨下点 · 晴空/夜暗/台风三波段联测',
+      objective: '在高速过境轨道上灵活切换 RGB (Q) / IR (W) / SAR (E)，全天候完成 10 次紧急普查（漏拍 ≤ 3）',
     },
   ],
-  codexIds: ['botany-phototropism', 'botany-capillary', 'botany-convection'],
+  codexIds: ['eo-multispectral', 'eo-thermal-ir', 'eo-sar-radar'],
 };
 
-function getCorridorCenterX(level: number, progress: number): number {
-  if (level === 0) {
-    // Graceful S-curve corridor that makes L1 phototropism steering genuinely interactive & visible
-    if (progress < 0.5) {
-      const t = progress / 0.5;
-      return 0.5 + Math.sin(t * Math.PI * 0.5) * 0.21;
-    }
-    const t = (progress - 0.5) / 0.5;
-    return 0.71 - Math.sin(t * Math.PI * 0.5) * 0.34;
+interface StageRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  swathW: number;
+  swathH: number;
+  swathY: number;
+}
+
+function hash01(n: number): number {
+  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+
+function roundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  const rad = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+function coastlineXNorm(worldY: number): number {
+  // Smooth continuous coastline curve separating western mainland (left) and eastern coastal sea (right)
+  return (
+    0.46 +
+    Math.sin(worldY * 0.0022) * 0.13 +
+    Math.sin(worldY * 0.0053 + 1.4) * 0.055 +
+    Math.cos(worldY * 0.0011 - 0.8) * 0.04
+  );
+}
+
+function riverXNorm(worldY: number): number {
+  return (
+    0.22 +
+    Math.sin(worldY * 0.0031 + 0.7) * 0.065 +
+    Math.cos(worldY * 0.0067) * 0.024
+  );
+}
+
+class EarthObservationGame implements GameInstance {
+  private handle: HiDPICanvasHandle;
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private host: GameHostAPI;
+  private particles = new ParticleSystem();
+
+  private width = 1280;
+  private height = 720;
+  private rafId = 0;
+  private lastTs = 0;
+  private destroyed = false;
+  private paused = false;
+  private finished = false;
+  private elapsed = 0;
+
+  private levelIdx = 0;
+  private config: LevelConfig = LEVEL_CONFIGS[0];
+
+  // Orbital & sensor state
+  private scrollY = 0; // total scrolled world px
+  private activeBand: SensorBand = 'rgb';
+  private swathXNorm = 0.5; // 0.14..0.86
+  private targetSwathXNorm = 0.5;
+  private rollAngleDeg = 0; // -32..+32
+  private shutterCooldown = 0;
+  private shutterFlash = 0;
+  private sarScanPhase = 0;
+
+  // Mission counters
+  private capturedCount = 0;
+  private missedCount = 0;
+  private wrongBandShots = 0;
+  private combo = 0;
+  private bestCombo = 0;
+  private score = 0;
+  private timeLeft = 95;
+  private nextTargetId = 1;
+  private nextZoneId = 1;
+  private nextSpawnWorldY = 0;
+  private spawnSequenceIdx = 0;
+
+  private targets: GroundTarget[] = [];
+  private zones: EnvZone[] = [];
+  private stamps: CaptureStamp[] = [];
+  private banner: FloatingBanner | null = null;
+  private lockedTargetId: number | null = null;
+  private lockedMismatchBand: SensorBand | null = null;
+
+  // Input state
+  private keys = new Set<string>();
+  private btnRgb: HTMLButtonElement | null = null;
+  private btnIr: HTMLButtonElement | null = null;
+  private btnSar: HTMLButtonElement | null = null;
+  private btnShutter: HTMLButtonElement | null = null;
+
+  private onKeyDownBound: (e: KeyboardEvent) => void;
+  private onKeyUpBound: (e: KeyboardEvent) => void;
+  private onPointerMoveBound: (e: PointerEvent) => void;
+  private onPointerDownBound: (e: PointerEvent) => void;
+
+  constructor(canvasHost: HTMLElement, host: GameHostAPI) {
+    this.host = host;
+    this.handle = setupHiDPICanvas(canvasHost, (w, h) => {
+      this.width = w;
+      this.height = h;
+    });
+    this.canvas = this.handle.canvas;
+    this.ctx = this.handle.ctx;
+    this.canvas.className = 'game-canvas';
+    this.canvas.style.cursor = 'crosshair';
+    const sz = this.handle.getSize();
+    this.width = sz.width;
+    this.height = sz.height;
+
+    this.onKeyDownBound = (e) => this.handleKeyDown(e);
+    this.onKeyUpBound = (e) => this.handleKeyUp(e);
+    this.onPointerMoveBound = (e) => this.handlePointerMove(e);
+    this.onPointerDownBound = (e) => this.handlePointerDown(e);
+
+    window.addEventListener('keydown', this.onKeyDownBound);
+    window.addEventListener('keyup', this.onKeyUpBound);
+    this.canvas.addEventListener('pointermove', this.onPointerMoveBound);
+    this.canvas.addEventListener('pointerdown', this.onPointerDownBound);
+
+    this.buildTactileDeck();
+    this.setLevel(host.getLevel());
+
+    this.lastTs = performance.now();
+    this.loop(this.lastTs);
   }
-  return 0.5;
+
+  private getStageRect(): StageRect {
+    const compact = this.width <= 1380 || this.height <= 790;
+    const topSafe = compact ? 132 : 158;
+    const botSafe = compact ? 86 : 100;
+    const sidePad = clamp(this.width * 0.032, 22, 48);
+    const x = sidePad;
+    const y = topSafe;
+    const w = Math.max(520, this.width - sidePad * 2);
+    const h = Math.max(320, this.height - topSafe - botSafe);
+    const swathW = clamp(w * 0.21, 206, 258);
+    const swathH = clamp(h * 0.31, 134, 174);
+    const swathY = y + h * 0.56 - swathH * 0.5;
+    return { x, y, w, h, swathW, swathH, swathY };
+  }
+
+  private worldYToScreenY(worldY: number, st: StageRect): number {
+    // Higher worldY is ahead of the satellite (higher up on screen); as scrollY increases, worldY moves downward.
+    return st.y + st.h - (worldY - this.scrollY);
+  }
+
+  private buildTactileDeck(): void {
+    const deck = this.host.hud.getTactileDeck();
+    this.host.hud.clearTactileDeck();
+
+    const makeBtn = (label: string, keyHint: string, onClick: () => void): HTMLButtonElement => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'deck-ctrl-btn';
+      btn.innerHTML = `<span>${label}</span><span class="k-badge">${keyHint}</span>`;
+      btn.addEventListener('click', () => {
+        onClick();
+        btn.blur();
+      });
+      deck.appendChild(btn);
+      return btn;
+    };
+
+    this.btnRgb = makeBtn('可见光 RGB', 'Q', () => this.selectBand('rgb'));
+    this.btnIr = makeBtn('热红外 IR', 'W', () => this.selectBand('ir'));
+    this.btnSar = makeBtn('穿云雷达 SAR', 'E', () => this.selectBand('sar'));
+    this.btnShutter = makeBtn('快门抓拍', 'Space', () => this.triggerShutter());
+  }
+
+  private syncDeckButtons(): void {
+    const bands = this.config.bands;
+    const setBandBtn = (btn: HTMLButtonElement | null, band: SensorBand): void => {
+      if (!btn) return;
+      const enabled = bands.includes(band);
+      btn.disabled = !enabled;
+      btn.style.opacity = enabled ? '1' : '0.42';
+      btn.classList.toggle('is-active', this.activeBand === band);
+    };
+    setBandBtn(this.btnRgb, 'rgb');
+    setBandBtn(this.btnIr, 'ir');
+    setBandBtn(this.btnSar, 'sar');
+    if (this.btnShutter) {
+      const readyLock = this.lockedTargetId !== null && this.lockedMismatchBand === null;
+      this.btnShutter.classList.toggle('is-gold', readyLock);
+    }
+  }
+
+  private selectBand(band: SensorBand): void {
+    if (this.paused || this.finished) return;
+    if (!this.config.bands.includes(band)) {
+      this.showBanner(`本关未启用 ${BAND_META[band].name} 通道`, 'info', 1.4);
+      return;
+    }
+    if (this.activeBand === band) return;
+    this.activeBand = band;
+    this.host.audio.playSwitch();
+    this.syncDeckButtons();
+    if (band === 'ir') {
+      this.host.unlockCodex('eo-thermal-ir');
+    } else if (band === 'sar') {
+      this.host.unlockCodex('eo-sar-radar');
+    } else {
+      this.host.unlockCodex('eo-multispectral');
+    }
+    this.syncHud();
+  }
+
+  private showBanner(
+    text: string,
+    tone: 'nominal' | 'caution' | 'critical' | 'info' = 'info',
+    duration = 1.9
+  ): void {
+    this.banner = { text, tone, life: duration, maxLife: duration };
+  }
+
+  public setLevel(levelIndex: number): void {
+    this.levelIdx = clamp(levelIndex, 0, LEVEL_CONFIGS.length - 1);
+    this.config = LEVEL_CONFIGS[this.levelIdx];
+    this.restart();
+  }
+
+  public restart(): void {
+    this.paused = false;
+    this.finished = false;
+    this.elapsed = 0;
+    this.scrollY = 0;
+    this.activeBand = 'rgb';
+    this.swathXNorm = 0.5;
+    this.targetSwathXNorm = 0.5;
+    this.rollAngleDeg = 0;
+    this.shutterCooldown = 0;
+    this.shutterFlash = 0;
+    this.sarScanPhase = 0;
+
+    this.capturedCount = 0;
+    this.missedCount = 0;
+    this.wrongBandShots = 0;
+    this.combo = 0;
+    this.bestCombo = 0;
+    this.score = 0;
+    this.timeLeft = this.config.timeLimit;
+    this.targets = [];
+    this.zones = [];
+    this.stamps = [];
+    this.particles.clear();
+    this.banner = null;
+    this.lockedTargetId = null;
+    this.lockedMismatchBand = null;
+    this.spawnSequenceIdx = 0;
+
+    const st = this.getStageRect();
+    // Place first target already near upper third so gameplay starts immediately without dead wait
+    this.nextSpawnWorldY = st.h * 0.92;
+    this.ensureUpcomingTargets(st);
+
+    const lvl = META.levels[this.levelIdx];
+    this.host.hud.setObjective(lvl.objective);
+    this.host.hud.setControlsHint(META.controlsHint);
+    this.host.hud.setMetrics([
+      { id: 'progress', label: '已测绘目标', value: `0/${this.config.quota}`, ratio: 0, status: 'info' },
+      { id: 'band', label: '成像波段', value: '可见光 RGB', status: 'nominal' },
+      { id: 'roll', label: '卫星侧摆角', value: '0.0°', status: 'info' },
+      { id: 'combo', label: '连击 / 漏拍', value: `×0 · 漏0/${this.config.maxMissed}`, status: 'nominal' },
+    ]);
+    this.syncDeckButtons();
+    this.syncHud();
+    this.showBanner(`已进入${lvl.name} · 侧摆瞄准并切换对应波段抓拍`, 'info', 2.4);
+  }
+
+  public setPaused(paused: boolean): void {
+    this.paused = paused;
+  }
+
+  public destroy(): void {
+    this.destroyed = true;
+    cancelAnimationFrame(this.rafId);
+    window.removeEventListener('keydown', this.onKeyDownBound);
+    window.removeEventListener('keyup', this.onKeyUpBound);
+    this.canvas.removeEventListener('pointermove', this.onPointerMoveBound);
+    this.canvas.removeEventListener('pointerdown', this.onPointerDownBound);
+    this.handle.destroy();
+  }
+
+  private pickNextBandForSpawn(): SensorBand {
+    const seqIdx = this.spawnSequenceIdx++;
+    if (this.levelIdx === 0) {
+      const pattern: SensorBand[] = ['rgb', 'ir', 'rgb', 'ir', 'ir', 'rgb', 'ir', 'rgb'];
+      return pattern[seqIdx % pattern.length];
+    }
+    if (this.levelIdx === 1) {
+      const pattern: SensorBand[] = ['sar', 'rgb', 'sar', 'rgb', 'sar', 'sar', 'rgb', 'sar'];
+      return pattern[seqIdx % pattern.length];
+    }
+    const pattern: SensorBand[] = ['rgb', 'ir', 'sar', 'ir', 'sar', 'rgb', 'sar', 'ir', 'rgb', 'sar'];
+    return pattern[seqIdx % pattern.length];
+  }
+
+  private ensureUpcomingTargets(st: StageRect): void {
+    const horizonWorldY = this.scrollY + st.h + 520;
+    while (this.nextSpawnWorldY < horizonWorldY) {
+      const band = this.pickNextBandForSpawn();
+      const worldY = this.nextSpawnWorldY;
+      const seed = this.nextTargetId * 19.37 + this.levelIdx * 7.1;
+      const coastX = coastlineXNorm(worldY);
+      const riverX = riverXNorm(worldY);
+
+      let xNorm = 0.5;
+      let label = '';
+      let visual: TargetVisualKind = 'cargo-ship';
+      let tempC: number | undefined;
+
+      if (band === 'rgb') {
+        const pick = RGB_POOL[this.nextTargetId % RGB_POOL.length];
+        label = pick.label;
+        visual = pick.visual;
+        if (visual === 'cargo-ship' || visual === 'oil-slick' || visual === 'wind-farm') {
+          // Place offshore on ocean side (right of coastline)
+          xNorm = clamp(coastX + 0.14 + hash01(seed) * 0.2, 0.56, 0.84);
+        } else {
+          // Sea bridge near coastline bay
+          xNorm = clamp(coastX + 0.03 + (hash01(seed) - 0.5) * 0.08, 0.36, 0.72);
+        }
+      } else if (band === 'ir') {
+        const pick = IR_POOL[this.nextTargetId % IR_POOL.length];
+        label = pick.label;
+        visual = pick.visual;
+        tempC = pick.tempC + Math.round((hash01(seed + 2) - 0.5) * 48);
+        if (visual === 'night-vessel') {
+          xNorm = clamp(coastX + 0.15 + hash01(seed) * 0.18, 0.56, 0.84);
+        } else {
+          // Land wildfire / geothermal on mainland (left of coastline)
+          xNorm = clamp(0.16 + hash01(seed) * Math.max(0.14, coastX - 0.24), 0.16, 0.44);
+        }
+        // Spawn a full-width night terminator band covering this IR target
+        this.zones.push({
+          id: this.nextZoneId++,
+          kind: 'night',
+          worldY,
+          height: 265,
+          xNorm: 0.5,
+          widthNorm: 1.0,
+          seed,
+        });
+      } else {
+        const pick = SAR_POOL[this.nextTargetId % SAR_POOL.length];
+        label = pick.label;
+        visual = pick.visual;
+        if (visual === 'flood-levee') {
+          xNorm = clamp(riverX + (hash01(seed) - 0.5) * 0.05, 0.17, 0.4);
+        } else {
+          xNorm = clamp(coastX + 0.12 + hash01(seed) * 0.22, 0.52, 0.84);
+        }
+        // Spawn a dense typhoon cloud deck covering this SAR target
+        this.zones.push({
+          id: this.nextZoneId++,
+          kind: 'cloud',
+          worldY,
+          height: 255,
+          xNorm: clamp(xNorm + (hash01(seed + 5) - 0.5) * 0.06, 0.2, 0.8),
+          widthNorm: 0.46,
+          seed,
+        });
+      }
+
+      const codePrefix = band === 'rgb' ? 'OPT' : band === 'ir' ? 'THR' : 'SAR';
+      this.targets.push({
+        id: this.nextTargetId++,
+        code: `${codePrefix}-${String(this.nextTargetId - 1).padStart(2, '0')}`,
+        label,
+        requiredBand: band,
+        visual,
+        xNorm,
+        worldY,
+        captured: false,
+        missed: false,
+        captureFlash: 0,
+        tempC,
+        heading: (hash01(seed + 9) - 0.5) * 0.7,
+        seed,
+      });
+
+      const jitter = (hash01(seed + 13) - 0.5) * 44;
+      this.nextSpawnWorldY += this.config.spawnIntervalPx + jitter;
+    }
+  }
+
+  private handleKeyDown(e: KeyboardEvent): void {
+    if (e.repeat && (e.code === 'Space' || e.code === 'KeyQ' || e.code === 'KeyW' || e.code === 'KeyE')) {
+      return;
+    }
+    this.keys.add(e.code);
+    if (this.paused || this.finished) return;
+
+    if (e.code === 'KeyQ') {
+      e.preventDefault();
+      this.selectBand('rgb');
+    } else if (e.code === 'KeyW') {
+      e.preventDefault();
+      this.selectBand('ir');
+    } else if (e.code === 'KeyE') {
+      e.preventDefault();
+      this.selectBand('sar');
+    } else if (e.code === 'Space') {
+      e.preventDefault();
+      this.triggerShutter();
+    }
+  }
+
+  private handleKeyUp(e: KeyboardEvent): void {
+    this.keys.delete(e.code);
+  }
+
+  private handlePointerMove(e: PointerEvent): void {
+    if (this.paused || this.finished) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const st = this.getStageRect();
+    if (px >= st.x && px <= st.x + st.w) {
+      const halfNorm = (st.swathW * 0.5) / st.w;
+      this.targetSwathXNorm = clamp((px - st.x) / st.w, halfNorm + 0.015, 1 - halfNorm - 0.015);
+    }
+  }
+
+  private handlePointerDown(e: PointerEvent): void {
+    if (this.paused || this.finished || e.button !== 0) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    const st = this.getStageRect();
+    if (px < st.x || px > st.x + st.w || py < st.y || py > st.y + st.h) return;
+    const halfNorm = (st.swathW * 0.5) / st.w;
+    this.targetSwathXNorm = clamp((px - st.x) / st.w, halfNorm + 0.015, 1 - halfNorm - 0.015);
+    this.triggerShutter();
+  }
+
+  private evaluateLock(st: StageRect): { target: GroundTarget | null; bandMatches: boolean } {
+    const viewCx = st.x + this.swathXNorm * st.w;
+    const viewCy = st.swathY + st.swathH * 0.5;
+    let best: GroundTarget | null = null;
+    let bestDist = Infinity;
+
+    for (const t of this.targets) {
+      if (t.captured || t.missed) continue;
+      const tx = st.x + t.xNorm * st.w;
+      const ty = this.worldYToScreenY(t.worldY, st);
+      const insideX = Math.abs(tx - viewCx) <= st.swathW * 0.44;
+      const insideY = Math.abs(ty - viewCy) <= st.swathH * 0.44;
+      if (insideX && insideY) {
+        const d = Math.hypot(tx - viewCx, ty - viewCy);
+        if (d < bestDist) {
+          bestDist = d;
+          best = t;
+        }
+      }
+    }
+
+    if (!best) {
+      this.lockedTargetId = null;
+      this.lockedMismatchBand = null;
+      return { target: null, bandMatches: false };
+    }
+    this.lockedTargetId = best.id;
+    const matches = best.requiredBand === this.activeBand;
+    this.lockedMismatchBand = matches ? null : best.requiredBand;
+    return { target: best, bandMatches: matches };
+  }
+
+  private triggerShutter(): void {
+    if (this.paused || this.finished || this.shutterCooldown > 0) return;
+    const st = this.getStageRect();
+    this.shutterCooldown = 0.28;
+    this.shutterFlash = 1.0;
+
+    const { target, bandMatches } = this.evaluateLock(st);
+    const viewCx = st.x + this.swathXNorm * st.w;
+    const viewCy = st.swathY + st.swathH * 0.5;
+
+    if (!target) {
+      this.host.audio.playClick();
+      this.showBanner('空拍 · 请先侧摆取景框套住过境目标再触发快门', 'caution', 1.4);
+      return;
+    }
+
+    const tx = st.x + target.xNorm * st.w;
+    const ty = this.worldYToScreenY(target.worldY, st);
+
+    if (!bandMatches) {
+      this.wrongBandShots++;
+      this.combo = 0;
+      this.host.audio.playWarning();
+      const need = BAND_META[target.requiredBand];
+      if (target.requiredBand === 'sar') {
+        this.showBanner(
+          `浓云遮挡${BAND_META[this.activeBand].short}波段 · 请按 ${need.key} 切穿云雷达 SAR 透云成像`,
+          'caution',
+          2.2
+        );
+      } else if (target.requiredBand === 'ir') {
+        this.showBanner(
+          `夜暗区目标需热辐射测温 · 请按 ${need.key} 切热红外 IR 锁定高温火源`,
+          'caution',
+          2.2
+        );
+      } else {
+        this.showBanner(
+          `晴空地物精细判读 · 请按 ${need.key} 切可见光 RGB 获得 0.5m 真彩影像`,
+          'caution',
+          2.2
+        );
+      }
+      this.syncHud();
+      return;
+    }
+
+    // Valid capture!
+    target.captured = true;
+    target.captureFlash = 1.0;
+    this.capturedCount++;
+    this.combo++;
+    this.bestCombo = Math.max(this.bestCombo, this.combo);
+
+    const centerAccuracy = clamp(1 - Math.hypot(tx - viewCx, ty - viewCy) / (st.swathW * 0.5), 0.35, 1);
+    const pts = Math.round(120 * centerAccuracy + Math.min(this.combo, 6) * 20);
+    this.score += pts;
+
+    this.host.audio.playLock();
+    this.particles.burst(tx, ty, 10, BAND_META[this.activeBand].color, 95, 2.8, 0.5);
+
+    this.stamps.push({
+      x: tx,
+      y: ty,
+      label: `${target.label} +${pts}`,
+      band: this.activeBand,
+      life: 1.25,
+      maxLife: 1.25,
+    });
+
+    if (target.requiredBand === 'ir') this.host.unlockCodex('eo-thermal-ir');
+    if (target.requiredBand === 'sar') this.host.unlockCodex('eo-sar-radar');
+    if (target.requiredBand === 'rgb') this.host.unlockCodex('eo-multispectral');
+
+    this.showBanner(
+      `已抓拍 ${target.code} ${target.label}（${BAND_META[this.activeBand].short} · 连击 ×${this.combo}）`,
+      'nominal',
+      1.6
+    );
+    this.syncHud();
+
+    if (this.capturedCount >= this.config.quota) {
+      this.finishMission(true);
+    }
+  }
+
+  private finishMission(won: boolean): void {
+    if (this.finished) return;
+    this.finished = true;
+
+    const lvl = META.levels[this.levelIdx];
+    let stars: 0 | 1 | 2 | 3 = 0;
+    if (won) {
+      this.host.audio.playSuccess();
+      this.host.unlockCodex(this.config.codexId);
+      if (this.levelIdx === 2) {
+        this.host.unlockCodex('eo-multispectral');
+        this.host.unlockCodex('eo-thermal-ir');
+        this.host.unlockCodex('eo-sar-radar');
+      }
+      stars = 1;
+      if (this.missedCount <= 1 && this.wrongBandShots <= 2) stars = 2;
+      if (this.missedCount === 0 && this.wrongBandShots <= 1) stars = 3;
+      this.score += Math.round(this.timeLeft * 6) + (this.config.maxMissed - this.missedCount) * 80;
+    } else {
+      this.host.audio.playCritical();
+    }
+
+    const scienceByLevel = [
+      {
+        title: '热红外 8–14 μm 窗口：黑夜里的隐形火眼',
+        gameAction: '在晨昏线夜暗带切至热红外 IR，使肉眼不可见的夜间林火瞬间亮起高温等温线。',
+        realStationFact:
+          '任何高于绝对零度的物体都在向外发射热辐射。气象与资源卫星利用大气热红外窗口（8–14 μm），无需太阳光照即可全天候监测森林山火、火山喷发与城市热岛。',
+        realData: '大气红外窗 8–14 μm ｜ 火点识别温度灵敏度 < 0.2 K',
+        codexId: 'eo-thermal-ir',
+      },
+      {
+        title: '合成孔径雷达 (SAR)：穿透台风浓云的“千里眼”',
+        gameAction: '面对台风浓云遮挡，切换 C-Band SAR 主动微波穿云锁定洪涝决口与遇险油轮。',
+        realStationFact:
+          '可见光波长仅微米级，遇水滴即被散射遮挡；而 SAR 发射厘米级主动微波脉冲，能直接穿透暴雨云层与黑夜，并借助卫星高速运动合成超大虚拟孔径实现米级防灾成像。',
+        realData: 'C-Band 5.4 GHz (λ ≈ 5.6 cm) ｜ 全天时全天候穿云测绘',
+        codexId: 'eo-sar-radar',
+      },
+      {
+        title: '多源遥感融合：可见光、热红外与 SAR 协同普查',
+        gameAction: '在高速轨下点走廊中综合调度 RGB、IR、SAR 三波段与 ±32° 卫星敏捷侧摆完成应急普查。',
+        realStationFact:
+          '中国“高分”系列与空间站光学/微波对地观测载荷协同组网：晴空靠高分光学辨细节、夜间靠红外抓火情、台风暴雨靠 SAR 查洪涝，共同守护防灾减灾与海洋监测。',
+        realData: '敏捷卫星侧摆能力 ±30°–45° ｜ 重访应急响应小时级',
+        codexId: 'eo-multispectral',
+      },
+    ];
+
+    const result: GameResult = {
+      levelIndex: this.levelIdx,
+      won,
+      stars,
+      score: Math.max(0, Math.round(this.score)),
+      summary: won
+        ? `成功完成【${lvl.name}】对地遥感测绘任务，获取 ${this.capturedCount} 幅有效多波段遥感影像！`
+        : this.missedCount > this.config.maxMissed
+          ? `过境漏拍次数超过上限（${this.missedCount}/${this.config.maxMissed}），请提前关注上方目标预告并及时切换波段。`
+          : `轨道窗口时间耗尽（已测绘 ${this.capturedCount}/${this.config.quota}），尝试加快侧摆对准与波段切换节奏。`,
+      metrics: [
+        {
+          label: '测绘目标',
+          value: `${this.capturedCount}/${this.config.quota}`,
+          status: won ? 'nominal' : 'critical',
+        },
+        {
+          label: '过境漏拍',
+          value: `${this.missedCount} 次`,
+          status: this.missedCount === 0 ? 'nominal' : this.missedCount <= 1 ? 'info' : 'caution',
+        },
+        {
+          label: '最高连击',
+          value: `×${this.bestCombo}`,
+          status: this.bestCombo >= 4 ? 'nominal' : 'info',
+        },
+        {
+          label: '误波段快门',
+          value: `${this.wrongBandShots} 次`,
+          status: this.wrongBandShots === 0 ? 'nominal' : 'caution',
+        },
+      ],
+      scienceCard: scienceByLevel[this.levelIdx],
+    };
+
+    this.host.completeLevel(result);
+  }
+
+  private syncHud(): void {
+    const bandInfo = BAND_META[this.activeBand];
+    const progressRatio = this.capturedCount / this.config.quota;
+    const missStatus: MetricStatus =
+      this.missedCount === 0 ? 'nominal' : this.missedCount < this.config.maxMissed ? 'caution' : 'critical';
+
+    this.host.hud.updateMetric('progress', {
+      value: `${this.capturedCount}/${this.config.quota}`,
+      ratio: progressRatio,
+      status: progressRatio >= 1 ? 'nominal' : 'info',
+    });
+    this.host.hud.updateMetric('band', {
+      value: `${bandInfo.short} · ${bandInfo.resolution}`,
+      status: this.activeBand === 'sar' ? 'nominal' : this.activeBand === 'ir' ? 'caution' : 'info',
+    });
+    this.host.hud.updateMetric('roll', {
+      value: `${this.rollAngleDeg >= 0 ? '+' : ''}${this.rollAngleDeg.toFixed(1)}°`,
+      ratio: clamp((this.rollAngleDeg + 32) / 64, 0, 1),
+      status: Math.abs(this.rollAngleDeg) > 26 ? 'caution' : 'info',
+    });
+    this.host.hud.updateMetric('combo', {
+      value: `×${this.combo} · 漏${this.missedCount}/${this.config.maxMissed}`,
+      status: missStatus,
+    });
+  }
+
+  private loop(now: number): void {
+    if (this.destroyed) return;
+    const dt = clamp((now - this.lastTs) / 1000, 0.001, 0.05);
+    this.lastTs = now;
+
+    if (!this.paused && !this.finished) {
+      this.update(dt);
+    }
+    this.render();
+    this.rafId = requestAnimationFrame((ts) => this.loop(ts));
+  }
+
+  private update(dt: number): void {
+    this.elapsed += dt;
+    this.timeLeft = Math.max(0, this.timeLeft - dt);
+    this.shutterCooldown = Math.max(0, this.shutterCooldown - dt);
+    this.shutterFlash = Math.max(0, this.shutterFlash - dt * 4.5);
+    this.sarScanPhase = (this.sarScanPhase + dt * 1.45) % 1;
+
+    const st = this.getStageRect();
+    const halfNorm = (st.swathW * 0.5) / st.w;
+    const minNorm = halfNorm + 0.015;
+    const maxNorm = 1 - halfNorm - 0.015;
+
+    // Keyboard off-nadir roll steering overrides pointer cleanly when pressed
+    const steerLeft = this.keys.has('KeyA') || this.keys.has('ArrowLeft');
+    const steerRight = this.keys.has('KeyD') || this.keys.has('ArrowRight');
+    if (steerLeft || steerRight) {
+      const dir = (steerRight ? 1 : 0) - (steerLeft ? 1 : 0);
+      this.targetSwathXNorm = clamp(this.targetSwathXNorm + dir * 0.72 * dt, minNorm, maxNorm);
+    }
+    this.targetSwathXNorm = clamp(this.targetSwathXNorm, minNorm, maxNorm);
+    this.swathXNorm = lerp(this.swathXNorm, this.targetSwathXNorm, clamp(dt * 12, 0, 1));
+    this.rollAngleDeg = ((this.swathXNorm - 0.5) / Math.max(0.18, 0.5 - minNorm)) * 32;
+
+    // Scroll ground track smoothly
+    this.scrollY += this.config.scrollSpeed * dt;
+    this.ensureUpcomingTargets(st);
+
+    // Check missed targets & fade capture rings
+    for (const t of this.targets) {
+      if (t.captureFlash > 0) {
+        t.captureFlash = Math.max(0, t.captureFlash - dt * 2.4);
+      }
+      if (!t.captured && !t.missed) {
+        const sy = this.worldYToScreenY(t.worldY, st);
+        if (sy > st.y + st.h + 24) {
+          t.missed = true;
+          this.missedCount++;
+          this.combo = 0;
+          this.host.audio.playWarning();
+          this.showBanner(`目标 ${t.code} (${t.label}) 已飞离视场 · 漏拍 ${this.missedCount}/${this.config.maxMissed}`, 'critical', 2.0);
+          if (this.missedCount > this.config.maxMissed) {
+            this.finishMission(false);
+            return;
+          }
+        }
+      }
+    }
+
+    // Prune far-behind targets and zones
+    const cullY = this.scrollY - 380;
+    if (this.targets.length > 20) {
+      this.targets = this.targets.filter((t) => t.worldY > cullY);
+    }
+    if (this.zones.length > 16) {
+      this.zones = this.zones.filter((z) => z.worldY + z.height > cullY);
+    }
+
+    for (let i = this.stamps.length - 1; i >= 0; i--) {
+      const s = this.stamps[i];
+      s.life -= dt;
+      s.y += this.config.scrollSpeed * dt * 0.35;
+      if (s.life <= 0) this.stamps.splice(i, 1);
+    }
+
+    if (this.banner) {
+      this.banner.life -= dt;
+      if (this.banner.life <= 0) this.banner = null;
+    }
+
+    this.particles.update(dt);
+    this.evaluateLock(st);
+    this.syncDeckButtons();
+
+    if (this.timeLeft <= 0 && !this.finished) {
+      this.finishMission(false);
+      return;
+    }
+
+    // Throttled smooth HUD refresh (~12 Hz)
+    if (Math.floor(this.elapsed * 12) !== Math.floor((this.elapsed - dt) * 12)) {
+      this.syncHud();
+    }
+  }
+
+  private render(): void {
+    const ctx = this.ctx;
+    ctx.save();
+
+    // 1. Calm obsidian-titanium outer frame (taste-skill 90%+ neutral ground)
+    ctx.fillStyle = '#050910';
+    ctx.fillRect(0, 0, this.width, this.height);
+
+    const st = this.getStageRect();
+
+    // 2. Clipped Earth ground-track viewport
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(st.x, st.y, st.w, st.h);
+    ctx.clip();
+
+    // Base ambient Earth pass (natural daylight/ambient overview outside the active sensor frame)
+    this.drawEarthScene(ctx, st, 'ambient');
+
+    // Draw approach target markers outside viewfinder (tactical survey brackets so player sees where to steer)
+    this.drawAmbientTargetMarkers(ctx, st);
+
+    // 3. HERO MECHANIC: Real-time Clipped Multi-Band Sensor Swath Viewfinder!
+    const viewX = st.x + this.swathXNorm * st.w - st.swathW * 0.5;
+    const viewY = st.swathY;
+
+    // Slight dark exterior focus dim band along swath corridor for instant depth
+    ctx.fillStyle = 'rgba(3, 7, 13, 0.24)';
+    ctx.fillRect(st.x, viewY, viewX - st.x, st.swathH);
+    ctx.fillRect(viewX + st.swathW, viewY, st.x + st.w - (viewX + st.swathW), st.swathH);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(viewX, viewY, st.swathW, st.swathH);
+    ctx.clip();
+    this.drawEarthScene(ctx, st, this.activeBand);
+    this.drawViewfinderTargets(ctx, st, this.activeBand);
+    this.drawSensorOverlayEffects(ctx, viewX, viewY, st.swathW, st.swathH);
+    ctx.restore();
+
+    // Draw crisp viewfinder bezel, corner brackets, lock reticle, and band tag
+    this.drawViewfinderFrame(ctx, st, viewX, viewY);
+
+    // Draw upcoming off-screen approach beacons on the top inner edge
+    this.drawApproachBeacons(ctx, st);
+
+    // Draw capture stamps & particles
+    this.drawCaptureStamps(ctx);
+    this.particles.draw(ctx);
+
+    // Physics overlay (V key)
+    if (this.host.hud.isPhysicsOverlayEnabled()) {
+      this.drawPhysicsOverlay(ctx, st, viewX, viewY);
+    }
+
+    ctx.restore(); // end stage clip
+
+    // 4. Architectural viewport border, left latitude ruler, top roll-angle ruler, and top-right orbital timer
+    this.drawStageChrome(ctx, st, viewX);
+
+    // 5. Floating framed status banner (strictly below top roll bar, never colliding with HUD)
+    if (this.banner) {
+      this.drawFloatingBanner(ctx, st, this.banner);
+    }
+
+    ctx.restore();
+  }
+
+  private drawEarthScene(
+    ctx: CanvasRenderingContext2D,
+    st: StageRect,
+    mode: 'ambient' | SensorBand
+  ): void {
+    // Palette strictly differentiated by physical sensor band (zero violet anywhere!)
+    const isIR = mode === 'ir';
+    const isSAR = mode === 'sar';
+    const isRGB = mode === 'rgb';
+
+    const oceanBg = isSAR
+      ? '#040d0a'
+      : isIR
+        ? '#081322'
+        : isRGB
+          ? '#0c2740'
+          : '#091b2d';
+    const landFill = isSAR
+      ? '#0d221b'
+      : isIR
+        ? '#112236'
+        : isRGB
+          ? '#1e352a'
+          : '#14231e';
+    const shelfStroke = isSAR
+      ? 'rgba(74, 222, 128, 0.34)'
+      : isIR
+        ? 'rgba(56, 189, 248, 0.25)'
+        : 'rgba(56, 189, 248, 0.22)';
+    const coastStroke = isSAR
+      ? '#4ade80'
+      : isIR
+        ? '#60a5fa'
+        : isRGB
+          ? '#6ee7b7'
+          : '#3b6d62';
+
+    // Fill ocean base
+    ctx.fillStyle = oceanBg;
+    ctx.fillRect(st.x, st.y, st.w, st.h);
+
+    // Subtle ocean bathymetry / radar range lines
+    const stepPx = 28;
+    const minWorldY = this.scrollY - 60;
+    const maxWorldY = this.scrollY + st.h + 60;
+    const startSample = Math.floor(minWorldY / stepPx) * stepPx;
+
+    // Coastal shelf halo
+    ctx.beginPath();
+    ctx.moveTo(st.x, st.y + st.h + 10);
+    for (let wy = startSample; wy <= maxWorldY; wy += stepPx) {
+      const cx = st.x + (coastlineXNorm(wy) + 0.045) * st.w;
+      const sy = this.worldYToScreenY(wy, st);
+      ctx.lineTo(cx, sy);
+    }
+    ctx.lineTo(st.x, st.y - 10);
+    ctx.closePath();
+    ctx.fillStyle = isSAR
+      ? 'rgba(34, 197, 94, 0.06)'
+      : isIR
+        ? 'rgba(14, 165, 233, 0.08)'
+        : 'rgba(20, 184, 166, 0.09)';
+    ctx.fill();
+
+    // Mainland landmass polygon
+    ctx.beginPath();
+    ctx.moveTo(st.x, st.y + st.h + 10);
+    for (let wy = startSample; wy <= maxWorldY; wy += stepPx) {
+      const cx = st.x + coastlineXNorm(wy) * st.w;
+      const sy = this.worldYToScreenY(wy, st);
+      ctx.lineTo(cx, sy);
+    }
+    ctx.lineTo(st.x, st.y - 10);
+    ctx.closePath();
+    ctx.fillStyle = landFill;
+    ctx.fill();
+
+    // Mainland elevation contour bands (2 nested inland ridges)
+    for (let ridge = 1; ridge <= 2; ridge++) {
+      ctx.beginPath();
+      let started = false;
+      for (let wy = startSample; wy <= maxWorldY; wy += stepPx) {
+        const rx = st.x + (coastlineXNorm(wy) - ridge * 0.13 - Math.sin(wy * 0.004 + ridge) * 0.025) * st.w;
+        const sy = this.worldYToScreenY(wy, st);
+        if (!started) {
+          ctx.moveTo(rx, sy);
+          started = true;
+        } else {
+          ctx.lineTo(rx, sy);
+        }
+      }
+      ctx.strokeStyle = isSAR
+        ? 'rgba(74, 222, 128, 0.16)'
+        : isIR
+          ? 'rgba(96, 165, 250, 0.14)'
+          : 'rgba(148, 163, 184, 0.12)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    // Winding inland river & levee corridor
+    ctx.beginPath();
+    let rStarted = false;
+    for (let wy = startSample; wy <= maxWorldY; wy += stepPx) {
+      const rx = st.x + riverXNorm(wy) * st.w;
+      const sy = this.worldYToScreenY(wy, st);
+      if (!rStarted) {
+        ctx.moveTo(rx, sy);
+        rStarted = true;
+      } else {
+        ctx.lineTo(rx, sy);
+      }
+    }
+    ctx.strokeStyle = isSAR ? '#051510' : isIR ? '#0a1c30' : '#0f3652';
+    ctx.lineWidth = 10;
+    ctx.stroke();
+    ctx.strokeStyle = isSAR ? 'rgba(74, 222, 128, 0.45)' : shelfStroke;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Crisp coastline edge
+    ctx.beginPath();
+    let cStarted = false;
+    for (let wy = startSample; wy <= maxWorldY; wy += stepPx) {
+      const cx = st.x + coastlineXNorm(wy) * st.w;
+      const sy = this.worldYToScreenY(wy, st);
+      if (!cStarted) {
+        ctx.moveTo(cx, sy);
+        cStarted = true;
+      } else {
+        ctx.lineTo(cx, sy);
+      }
+    }
+    ctx.strokeStyle = coastStroke;
+    ctx.lineWidth = isSAR || isRGB ? 1.8 : 1.3;
+    ctx.stroke();
+
+    // Subtle cartographic lat/lon grid + registration '+' marks scrolling with terrain
+    const gridSpacing = 96;
+    const firstGridY = Math.floor(minWorldY / gridSpacing) * gridSpacing;
+    ctx.strokeStyle = isSAR
+      ? 'rgba(74, 222, 128, 0.08)'
+      : isIR
+        ? 'rgba(56, 189, 248, 0.07)'
+        : 'rgba(148, 163, 184, 0.07)';
+    ctx.lineWidth = 1;
+    for (let wy = firstGridY; wy <= maxWorldY; wy += gridSpacing) {
+      const sy = this.worldYToScreenY(wy, st);
+      ctx.beginPath();
+      ctx.moveTo(st.x, sy);
+      ctx.lineTo(st.x + st.w, sy);
+      ctx.stroke();
+      if (mode === 'ambient' && sy > st.y + 42 && sy < st.y + st.h - 42) {
+        const lat = (36.4 - wy * 0.0018).toFixed(1);
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.36)';
+        ctx.font = '600 10px "Saira", monospace';
+        ctx.textAlign = 'right';
+        ctx.fillText(`${lat}°N`, st.x + st.w - 8, sy - 4);
+      }
+    }
+    const colCount = 6;
+    for (let c = 1; c < colCount; c++) {
+      const gx = st.x + (st.w * c) / colCount;
+      ctx.beginPath();
+      ctx.moveTo(gx, st.y);
+      ctx.lineTo(gx, st.y + st.h);
+      ctx.stroke();
+    }
+
+    // Coastal city grid blocks (subtle micro-scale land detail)
+    const cityBlockStep = 220;
+    const firstCityY = Math.floor(minWorldY / cityBlockStep) * cityBlockStep;
+    for (let wy = firstCityY; wy <= maxWorldY; wy += cityBlockStep) {
+      const sy = this.worldYToScreenY(wy, st);
+      const coastX = coastlineXNorm(wy);
+      const cx = st.x + (coastX - 0.075) * st.w;
+      ctx.fillStyle = isSAR
+        ? 'rgba(134, 239, 172, 0.24)'
+        : isIR
+          ? 'rgba(251, 191, 36, 0.16)'
+          : isRGB
+            ? 'rgba(203, 213, 225, 0.22)'
+            : 'rgba(148, 163, 184, 0.12)';
+      for (let gx = -1; gx <= 1; gx++) {
+        for (let gy = -1; gy <= 1; gy++) {
+          if (hash01(wy + gx * 13 + gy * 7) > 0.36) {
+            ctx.fillRect(cx + gx * 11, sy + gy * 9, 7, 5);
+          }
+        }
+      }
+    }
+
+    // Draw daylight targets in ambient mode so daytime targets feel alive on the map
+    if (mode === 'ambient') {
+      for (const t of this.targets) {
+        if (t.requiredBand !== 'rgb') continue;
+        const tx = st.x + t.xNorm * st.w;
+        const ty = this.worldYToScreenY(t.worldY, st);
+        if (ty < st.y - 60 || ty > st.y + st.h + 60) continue;
+        this.drawTargetDetail(ctx, t, tx, ty, 'ambient');
+      }
+    }
+
+    // Environmental Zones (Night Terminator + Typhoon Cloud Decks)
+    for (const z of this.zones) {
+      const zy = this.worldYToScreenY(z.worldY, st);
+      if (zy + z.height < st.y - 80 || zy - z.height > st.y + st.h + 80) continue;
+      if (z.kind === 'night') {
+        this.drawNightTerminator(ctx, st, zy, z.height, mode);
+      } else {
+        this.drawTyphoonCloud(ctx, st, z, zy, mode);
+      }
+    }
+  }
+
+  private drawNightTerminator(
+    ctx: CanvasRenderingContext2D,
+    st: StageRect,
+    centerY: number,
+    height: number,
+    mode: 'ambient' | SensorBand
+  ): void {
+    const topY = centerY - height * 0.5;
+    const botY = centerY + height * 0.5;
+
+    if (mode === 'ir' || mode === 'sar') {
+      // IR and SAR are immune to night darkness — draw only subtle terminator boundary hairlines
+      ctx.save();
+      ctx.strokeStyle =
+        mode === 'ir' ? 'rgba(245, 158, 11, 0.35)' : 'rgba(74, 222, 128, 0.25)';
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(st.x, topY);
+      ctx.lineTo(st.x + st.w, topY);
+      ctx.moveTo(st.x, botY);
+      ctx.lineTo(st.x + st.w, botY);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    // Ambient and RGB are plunged into true orbital night shadow!
+    const grad = ctx.createLinearGradient(0, topY - 38, 0, botY + 38);
+    const maxAlpha = mode === 'rgb' ? 0.9 : 0.82;
+    grad.addColorStop(0, 'rgba(2, 5, 11, 0)');
+    grad.addColorStop(0.16, `rgba(2, 5, 11, ${maxAlpha})`);
+    grad.addColorStop(0.84, `rgba(2, 5, 11, ${maxAlpha})`);
+    grad.addColorStop(1, 'rgba(2, 5, 11, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(st.x, topY - 38, st.w, height + 76);
+
+    // Subtle twilight amber rim line along terminator boundary
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.24)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(st.x, topY);
+    ctx.lineTo(st.x + st.w, topY);
+    ctx.moveTo(st.x, botY);
+    ctx.lineTo(st.x + st.w, botY);
+    ctx.stroke();
+
+    if (mode === 'ambient') {
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.78)';
+      ctx.font = '600 11px "Saira", "Noto Sans SC", sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText('NIGHT TERMINATOR · 晨昏夜暗区（需热红外 IR）', st.x + st.w - 18, topY + 18);
+    }
+  }
+
+  private drawTyphoonCloud(
+    ctx: CanvasRenderingContext2D,
+    st: StageRect,
+    z: EnvZone,
+    centerY: number,
+    mode: 'ambient' | SensorBand
+  ): void {
+    const cx = st.x + z.xNorm * st.w;
+    const rx = (z.widthNorm * st.w) * 0.5;
+    const ry = z.height * 0.46;
+
+    if (mode === 'sar') {
+      // SAR microwaves pierce right through thick rain clouds! Render only a ghostly dotted radar outline
+      ctx.save();
+      ctx.strokeStyle = 'rgba(74, 222, 128, 0.34)';
+      ctx.setLineDash([5, 5]);
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.ellipse(cx, centerY, rx * 0.88, ry * 0.86, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(74, 222, 128, 0.65)';
+      ctx.font = '600 10px "Saira", "Noto Sans SC", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('SAR 穿云透视中', cx - rx * 0.72, centerY - ry * 0.62);
+      ctx.restore();
+      return;
+    }
+
+    // Dense multi-lobe typhoon cloud cover for ambient, RGB, and IR (cold cloud top in IR!)
+    const lobes = 11;
+    ctx.save();
+    for (let i = 0; i < lobes; i++) {
+      const ang = (i / lobes) * Math.PI * 2 + z.seed;
+      const distFrac = i === 0 ? 0 : 0.32 + hash01(z.seed + i * 3.1) * 0.44;
+      const lx = cx + Math.cos(ang) * rx * distFrac;
+      const ly = centerY + Math.sin(ang) * ry * distFrac;
+      const lr = (i === 0 ? 0.58 : 0.34 + hash01(z.seed + i * 5.7) * 0.24) * Math.min(rx, ry * 1.15);
+
+      const cg = ctx.createRadialGradient(lx, ly, lr * 0.1, lx, ly, lr);
+      if (mode === 'ir') {
+        // Cold high-altitude cloud tops (-62 °C) appear icy slate-blue in thermal IR, still blocking the ground!
+        cg.addColorStop(0, 'rgba(56, 189, 248, 0.92)');
+        cg.addColorStop(0.55, 'rgba(30, 64, 108, 0.88)');
+        cg.addColorStop(1, 'rgba(15, 23, 42, 0)');
+      } else {
+        // Sunlit white-slate dense cumulonimbus cloud deck in RGB / ambient
+        cg.addColorStop(0, 'rgba(226, 232, 240, 0.94)');
+        cg.addColorStop(0.58, 'rgba(148, 163, 184, 0.84)');
+        cg.addColorStop(1, 'rgba(71, 85, 105, 0)');
+      }
+      ctx.fillStyle = cg;
+      ctx.beginPath();
+      ctx.arc(lx, ly, lr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Spiral typhoon wind-band filaments
+    ctx.strokeStyle =
+      mode === 'ir' ? 'rgba(186, 230, 253, 0.36)' : 'rgba(248, 250, 252, 0.42)';
+    ctx.lineWidth = 1.4;
+    for (let arm = 0; arm < 2; arm++) {
+      ctx.beginPath();
+      for (let t = 0; t <= 22; t++) {
+        const frac = t / 22;
+        const a = arm * Math.PI + frac * 3.4 + this.elapsed * 0.18 + z.seed;
+        const px = cx + Math.cos(a) * rx * 0.72 * frac;
+        const py = centerY + Math.sin(a) * ry * 0.72 * frac;
+        if (t === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
+
+    if (mode === 'ambient') {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+      roundedRect(ctx, cx - 96, centerY - ry * 0.82, 192, 20, 3);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(74, 222, 128, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '600 11px "Saira", "Noto Sans SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('台风浓云覆盖（需 SAR 穿云）', cx, centerY - ry * 0.82 + 14);
+    }
+    ctx.restore();
+  }
+
+  private drawAmbientTargetMarkers(ctx: CanvasRenderingContext2D, st: StageRect): void {
+    for (const t of this.targets) {
+      const tx = st.x + t.xNorm * st.w;
+      const ty = this.worldYToScreenY(t.worldY, st);
+      if (ty < st.y - 40 || ty > st.y + st.h + 40) continue;
+
+      const band = BAND_META[t.requiredBand];
+      ctx.save();
+
+      if (t.captured) {
+        // Clean archived badge on passed target
+        ctx.strokeStyle = 'rgba(74, 222, 128, 0.75)';
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(tx - 18, ty - 14, 36, 28);
+        ctx.fillStyle = 'rgba(6, 24, 16, 0.82)';
+        roundedRect(ctx, tx - 38, ty + 18, 76, 18, 3);
+        ctx.fill();
+        ctx.fillStyle = '#4ade80';
+        ctx.font = '600 11px "Saira", "Noto Sans SC", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('✓ 已存档', tx, ty + 31);
+        ctx.restore();
+        continue;
+      }
+
+      if (t.missed) {
+        ctx.restore();
+        continue;
+      }
+
+      // Tactical dashed survey waypoint cue so player knows which corridor to roll towards
+      const pulse = 0.55 + Math.sin(this.elapsed * 5 + t.id) * 0.25;
+      ctx.strokeStyle = band.color;
+      ctx.globalAlpha = pulse;
+      ctx.lineWidth = 1.4;
+      const r = 20;
+      const cLen = 7;
+      // 4 crisp corner ticks
+      ctx.beginPath();
+      ctx.moveTo(tx - r, ty - r + cLen);
+      ctx.lineTo(tx - r, ty - r);
+      ctx.lineTo(tx - r + cLen, ty - r);
+      ctx.moveTo(tx + r - cLen, ty - r);
+      ctx.lineTo(tx + r, ty - r);
+      ctx.lineTo(tx + r, ty - r + cLen);
+      ctx.moveTo(tx - r, ty + r - cLen);
+      ctx.lineTo(tx - r, ty + r);
+      ctx.lineTo(tx - r + cLen, ty + r);
+      ctx.moveTo(tx + r - cLen, ty + r);
+      ctx.lineTo(tx + r, ty + r);
+      ctx.lineTo(tx + r, ty + r - cLen);
+      ctx.stroke();
+
+      // Compact pill tag underneath marker
+      ctx.globalAlpha = 0.92;
+      const tag =
+        t.requiredBand === 'rgb'
+          ? `${t.code} · 晴空`
+          : t.requiredBand === 'ir'
+            ? `${t.code} · 夜暗热源`
+            : `${t.code} · 云下目标`;
+      ctx.font = '600 11px "Saira", "Noto Sans SC", sans-serif';
+      const tw = ctx.measureText(tag).width + 14;
+      ctx.fillStyle = 'rgba(7, 12, 20, 0.86)';
+      roundedRect(ctx, tx - tw * 0.5, ty + 24, tw, 20, 3);
+      ctx.fill();
+      ctx.strokeStyle = band.color;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = '#e2e8f0';
+      ctx.textAlign = 'center';
+      ctx.fillText(tag, tx, ty + 38);
+
+      ctx.restore();
+    }
+  }
+
+  private drawViewfinderTargets(
+    ctx: CanvasRenderingContext2D,
+    st: StageRect,
+    band: SensorBand
+  ): void {
+    for (const t of this.targets) {
+      const tx = st.x + t.xNorm * st.w;
+      const ty = this.worldYToScreenY(t.worldY, st);
+      if (ty < st.swathY - 60 || ty > st.swathY + st.swathH + 60) continue;
+
+      // Enforce true remote sensing physics inside the lens!
+      // - SAR targets are hidden under typhoon clouds unless band === 'sar'
+      if (t.requiredBand === 'sar' && band !== 'sar') continue;
+      // - IR targets sit in pitch night: barely dim smudge in RGB, blazing thermal signature in IR, weak faint outline in SAR
+      if (t.requiredBand === 'ir' && band === 'rgb') {
+        // Subtle faint smoke hint only
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
+        ctx.beginPath();
+        ctx.arc(tx, ty, 12, 0, Math.PI * 2);
+        ctx.fill();
+        continue;
+      }
+
+      this.drawTargetDetail(ctx, t, tx, ty, band);
+
+      // Capture shock ring
+      if (t.captureFlash > 0) {
+        ctx.save();
+        ctx.strokeStyle = BAND_META[band].color;
+        ctx.globalAlpha = t.captureFlash;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(tx, ty, 16 + (1 - t.captureFlash) * 34, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  private drawTargetDetail(
+    ctx: CanvasRenderingContext2D,
+    t: GroundTarget,
+    x: number,
+    y: number,
+    mode: 'ambient' | SensorBand
+  ): void {
+    ctx.save();
+    ctx.translate(x, y);
+
+    if (t.visual === 'cargo-ship') {
+      ctx.rotate(t.heading);
+      // White Kelvin wake
+      ctx.strokeStyle = mode === 'sar' ? 'rgba(74, 222, 128, 0.45)' : 'rgba(224, 242, 254, 0.55)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(-26, -3);
+      ctx.lineTo(-46, -11);
+      ctx.moveTo(-26, 3);
+      ctx.lineTo(-46, 11);
+      ctx.stroke();
+      // Hull
+      ctx.fillStyle = mode === 'sar' ? '#86efac' : mode === 'ir' ? '#38bdf8' : '#cbd5e1';
+      ctx.beginPath();
+      ctx.moveTo(26, 0);
+      ctx.lineTo(16, -7);
+      ctx.lineTo(-24, -7);
+      ctx.lineTo(-24, 7);
+      ctx.lineTo(16, 7);
+      ctx.closePath();
+      ctx.fill();
+      // Container bays (crisp RGB color stacks)
+      if (mode === 'rgb' || mode === 'ambient') {
+        const colors = ['#0ea5e9', '#f59e0b', '#ef4444', '#14b8a6'];
+        for (let i = 0; i < 4; i++) {
+          ctx.fillStyle = colors[i];
+          ctx.fillRect(-18 + i * 8, -4.5, 6.5, 9);
+        }
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(-23, -5, 4, 10);
+      }
+    } else if (t.visual === 'sea-bridge') {
+      ctx.rotate(-0.22);
+      ctx.strokeStyle = mode === 'sar' ? '#4ade80' : mode === 'ir' ? '#60a5fa' : '#e2e8f0';
+      ctx.lineWidth = 4.2;
+      ctx.beginPath();
+      ctx.moveTo(-42, 0);
+      ctx.lineTo(42, 0);
+      ctx.stroke();
+      // Cable-stayed pylons
+      ctx.fillStyle = mode === 'sar' ? '#bbf7d0' : '#f8fafc';
+      ctx.fillRect(-16, -11, 5, 22);
+      ctx.fillRect(11, -11, 5, 22);
+      ctx.strokeStyle = mode === 'sar' ? '#4ade80' : '#38bdf8';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(-34, 0);
+      ctx.lineTo(-14, -10);
+      ctx.lineTo(0, 0);
+      ctx.lineTo(14, -10);
+      ctx.lineTo(34, 0);
+      ctx.stroke();
+    } else if (t.visual === 'oil-slick') {
+      ctx.rotate(t.heading);
+      const grad = ctx.createRadialGradient(0, 0, 4, 0, 0, 34);
+      if (mode === 'sar') {
+        // Oil dampens capillary waves -> dark slick in SAR
+        grad.addColorStop(0, 'rgba(2, 6, 4, 0.95)');
+        grad.addColorStop(1, 'rgba(74, 222, 128, 0)');
+      } else {
+        grad.addColorStop(0, 'rgba(15, 23, 42, 0.92)');
+        grad.addColorStop(0.55, 'rgba(20, 184, 166, 0.55)');
+        grad.addColorStop(0.82, 'rgba(245, 158, 11, 0.35)');
+        grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
+      }
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 34, 14, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = mode === 'rgb' ? '#2dd4bf' : 'rgba(148,163,184,0.4)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else if (t.visual === 'wind-farm') {
+      // 2x3 offshore wind turbine matrix
+      const cols = [-22, 0, 22];
+      const rows = [-11, 11];
+      for (const gx of cols) {
+        for (const gy of rows) {
+          ctx.fillStyle = mode === 'sar' ? '#86efac' : '#f8fafc';
+          ctx.beginPath();
+          ctx.arc(gx, gy, 2.4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = mode === 'sar' ? '#4ade80' : '#bae6fd';
+          ctx.lineWidth = 1.4;
+          const baseAng = this.elapsed * 2.1 + gx + gy;
+          for (let b = 0; b < 3; b++) {
+            const a = baseAng + (b * Math.PI * 2) / 3;
+            ctx.beginPath();
+            ctx.moveTo(gx, gy);
+            ctx.lineTo(gx + Math.cos(a) * 8, gy + Math.sin(a) * 8);
+            ctx.stroke();
+          }
+        }
+      }
+    } else if (t.visual === 'wildfire' || t.visual === 'geothermal' || t.visual === 'night-vessel') {
+      // Thermal IR hero visual: blazing isotherm heat map!
+      if (mode === 'ir') {
+        const pulse = 1 + Math.sin(this.elapsed * 6.5 + t.id) * 0.08;
+        const outer = ctx.createRadialGradient(0, 0, 2, 0, 0, 36 * pulse);
+        outer.addColorStop(0, '#fefce8');
+        outer.addColorStop(0.28, '#fbbf24');
+        outer.addColorStop(0.62, 'rgba(249, 115, 22, 0.72)');
+        outer.addColorStop(1, 'rgba(239, 68, 68, 0)');
+        ctx.fillStyle = outer;
+        ctx.beginPath();
+        ctx.arc(0, 0, 36 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Crisp isotherm contour rings
+        ctx.strokeStyle = 'rgba(254, 243, 199, 0.78)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 14, 10, t.heading, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(251, 146, 60, 0.65)';
+        ctx.beginPath();
+        ctx.ellipse(2, -1, 24, 18, t.heading, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Temperature readout badge
+        if (t.tempC) {
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+          roundedRect(ctx, 16, -24, 54, 17, 3);
+          ctx.fill();
+          ctx.fillStyle = '#fde68a';
+          ctx.font = '700 10.5px "Saira", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(`+${t.tempC}°C`, 43, -12);
+        }
+      } else {
+        // Weak radar return in SAR for wildfire
+        ctx.strokeStyle = 'rgba(74, 222, 128, 0.32)';
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.arc(0, 0, 14, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    } else if (t.visual === 'flood-levee') {
+      // SAR bright levee banks + dark inundated flood plume spilling through breach
+      ctx.fillStyle = 'rgba(2, 10, 8, 0.92)';
+      ctx.beginPath();
+      ctx.ellipse(14, 2, 26, 17, 0.25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#4ade80';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(-10, -24);
+      ctx.lineTo(-10, -7);
+      ctx.moveTo(-10, 7);
+      ctx.lineTo(-10, 24);
+      ctx.stroke();
+      // Breach flow arrows
+      ctx.strokeStyle = '#86efac';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(-12, 0);
+      ctx.lineTo(14, 0);
+      ctx.lineTo(8, -5);
+      ctx.moveTo(14, 0);
+      ctx.lineTo(8, 5);
+      ctx.stroke();
+      ctx.fillStyle = '#bbf7d0';
+      ctx.font = '600 10px "Saira", "Noto Sans SC", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('堤坝决口', 12, -14);
+    } else if (t.visual === 'typhoon-eye') {
+      // SAR ocean surface wind-speed vortex rings
+      for (let r = 10; r <= 30; r += 10) {
+        ctx.strokeStyle = r === 10 ? '#bbf7d0' : 'rgba(74, 222, 128, 0.65)';
+        ctx.lineWidth = r === 10 ? 2 : 1.3;
+        ctx.setLineDash(r === 10 ? [] : [8, 4]);
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#04120d';
+      ctx.beginPath();
+      ctx.arc(0, 0, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#86efac';
+      ctx.font = '600 10px "Saira", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('EYE 48m/s', 0, -24);
+    } else if (t.visual === 'storm-tanker') {
+      // SAR bright metallic double-bounce corner reflector + cross flare!
+      ctx.rotate(t.heading);
+      ctx.strokeStyle = 'rgba(134, 239, 172, 0.75)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(-30, 0);
+      ctx.lineTo(30, 0);
+      ctx.moveTo(0, -18);
+      ctx.lineTo(0, 18);
+      ctx.stroke();
+      ctx.fillStyle = '#dcfce7';
+      ctx.fillRect(-16, -5, 32, 10);
+      ctx.strokeStyle = '#4ade80';
+      ctx.lineWidth = 1.8;
+      ctx.strokeRect(-18, -7, 36, 14);
+    }
+
+    ctx.restore();
+  }
+
+  private drawSensorOverlayEffects(
+    ctx: CanvasRenderingContext2D,
+    vx: number,
+    vy: number,
+    vw: number,
+    vh: number
+  ): void {
+    if (this.activeBand === 'sar') {
+      // Sweeping SAR range-compression scanline + subtle radar grain hairlines
+      const scanY = vy + this.sarScanPhase * vh;
+      const sg = ctx.createLinearGradient(0, scanY - 26, 0, scanY + 6);
+      sg.addColorStop(0, 'rgba(74, 222, 128, 0)');
+      sg.addColorStop(0.85, 'rgba(74, 222, 128, 0.16)');
+      sg.addColorStop(1, 'rgba(134, 239, 172, 0.55)');
+      ctx.fillStyle = sg;
+      ctx.fillRect(vx, scanY - 26, vw, 32);
+
+      // Horizontal range ticks along right edge
+      ctx.strokeStyle = 'rgba(74, 222, 128, 0.32)';
+      ctx.lineWidth = 1;
+      for (let y = vy + 14; y < vy + vh - 10; y += 14) {
+        ctx.beginPath();
+        ctx.moveTo(vx + vw - 7, y);
+        ctx.lineTo(vx + vw - 2, y);
+        ctx.stroke();
+      }
+    } else if (this.activeBand === 'ir') {
+      // Thermal IR calibration bar on inner right edge (cold blue -> hot amber-white)
+      const barX = vx + vw - 10;
+      const barY = vy + 24;
+      const barH = vh - 48;
+      const tg = ctx.createLinearGradient(0, barY + barH, 0, barY);
+      tg.addColorStop(0, '#0f294a');
+      tg.addColorStop(0.4, '#0ea5e9');
+      tg.addColorStop(0.75, '#f59e0b');
+      tg.addColorStop(1, '#fef9c3');
+      ctx.fillStyle = tg;
+      ctx.fillRect(barX, barY, 4, barH);
+    } else {
+      // RGB crisp optical registration ticks
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(vx + vw * 0.5 - 12, vy + vh * 0.5);
+      ctx.lineTo(vx + vw * 0.5 + 12, vy + vh * 0.5);
+      ctx.moveTo(vx + vw * 0.5, vy + vh * 0.5 - 12);
+      ctx.lineTo(vx + vw * 0.5, vy + vh * 0.5 + 12);
+      ctx.stroke();
+    }
+
+    // Crisp camera shutter curtain flash
+    if (this.shutterFlash > 0) {
+      ctx.fillStyle = `rgba(240, 253, 250, ${this.shutterFlash * 0.38})`;
+      ctx.fillRect(vx, vy, vw, vh);
+    }
+  }
+
+  private drawViewfinderFrame(
+    ctx: CanvasRenderingContext2D,
+    st: StageRect,
+    vx: number,
+    vy: number
+  ): void {
+    const vw = st.swathW;
+    const vh = st.swathH;
+    const bandInfo = BAND_META[this.activeBand];
+    const hasTarget = this.lockedTargetId !== null;
+    const validLock = hasTarget && this.lockedMismatchBand === null;
+    const wrongLock = hasTarget && this.lockedMismatchBand !== null;
+
+    const frameColor = validLock ? '#4ade80' : wrongLock ? '#f59e0b' : bandInfo.color;
+
+    // Subtle off-nadir satellite sightlines connecting top nadir point to viewfinder corners
+    const satX = st.x + st.w * 0.5;
+    const satY = st.y + 4;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+    ctx.setLineDash([4, 5]);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(satX, satY);
+    ctx.lineTo(vx, vy);
+    ctx.moveTo(satX, satY);
+    ctx.lineTo(vx + vw, vy);
+    ctx.stroke();
+    ctx.restore();
+
+    // Outer 1px perimeter border
+    ctx.strokeStyle = frameColor;
+    ctx.lineWidth = validLock ? 2.2 : 1.5;
+    ctx.strokeRect(vx, vy, vw, vh);
+
+    // Bold Endfield-style corner L-brackets
+    const bLen = validLock ? 18 : 14;
+    ctx.strokeStyle = frameColor;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    // TL
+    ctx.moveTo(vx - 1, vy + bLen);
+    ctx.lineTo(vx - 1, vy - 1);
+    ctx.lineTo(vx + bLen, vy - 1);
+    // TR
+    ctx.moveTo(vx + vw - bLen, vy - 1);
+    ctx.lineTo(vx + vw + 1, vy - 1);
+    ctx.lineTo(vx + vw + 1, vy + bLen);
+    // BL
+    ctx.moveTo(vx - 1, vy + vh - bLen);
+    ctx.lineTo(vx - 1, vy + vh + 1);
+    ctx.lineTo(vx + bLen, vy + vh + 1);
+    // BR
+    ctx.moveTo(vx + vw - bLen, vy + vh + 1);
+    ctx.lineTo(vx + vw + 1, vy + vh + 1);
+    ctx.lineTo(vx + vw + 1, vy + vh - bLen);
+    ctx.stroke();
+
+    // Top-left sensor band badge attached directly above frame
+    const badgeText = `${bandInfo.name} · ${bandInfo.wavelength}`;
+    ctx.font = '600 11.5px "Saira", "Noto Sans SC", sans-serif';
+    const bw = ctx.measureText(badgeText).width + 18;
+    ctx.fillStyle = 'rgba(6, 11, 18, 0.92)';
+    roundedRect(ctx, vx, vy - 25, bw, 21, 3);
+    ctx.fill();
+    ctx.strokeStyle = frameColor;
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+    ctx.fillStyle = frameColor;
+    ctx.textAlign = 'left';
+    ctx.fillText(badgeText, vx + 9, vy - 10);
+
+    // Bottom status bar directly below viewfinder (Lock status / Band mismatch guidance)
+    let statusText = '侧摆对准过境目标 · Q/W/E 切波段';
+    let statusColor = '#cbd5e1';
+    if (validLock) {
+      statusText = '焦点锁定 · 点击或按 Space 抓拍';
+      statusColor = '#4ade80';
+    } else if (wrongLock && this.lockedMismatchBand) {
+      const need = BAND_META[this.lockedMismatchBand];
+      statusText = `波段不匹配 · 请按 ${need.key} 切 ${need.name}`;
+      statusColor = '#fbbf24';
+    }
+    ctx.font = '600 12px "Saira", "Noto Sans SC", sans-serif';
+    const sw = Math.max(vw, ctx.measureText(statusText).width + 22);
+    const sx = vx + (vw - sw) * 0.5;
+    ctx.fillStyle = 'rgba(6, 11, 18, 0.92)';
+    roundedRect(ctx, sx, vy + vh + 6, sw, 23, 3);
+    ctx.fill();
+    ctx.strokeStyle = validLock
+      ? 'rgba(74, 222, 128, 0.75)'
+      : wrongLock
+        ? 'rgba(245, 158, 11, 0.78)'
+        : 'rgba(148, 163, 184, 0.34)';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+    ctx.fillStyle = statusColor;
+    ctx.textAlign = 'center';
+    ctx.fillText(statusText, vx + vw * 0.5, vy + vh + 22);
+  }
+
+  private drawApproachBeacons(ctx: CanvasRenderingContext2D, st: StageRect): void {
+    // Preview targets about to enter from the top within the next ~340px
+    const leftSafeBeacon = this.host.hud.isPhysicsOverlayEnabled() ? 330 : 96;
+    for (const t of this.targets) {
+      if (t.captured || t.missed) continue;
+      const ty = this.worldYToScreenY(t.worldY, st);
+      if (ty < st.y - 26 && ty > st.y - 340) {
+        const tx = clamp(st.x + t.xNorm * st.w, st.x + leftSafeBeacon, st.x + st.w - 300);
+        const band = BAND_META[t.requiredBand];
+        const tag =
+          t.requiredBand === 'rgb'
+            ? '▼ 晴空目标'
+            : t.requiredBand === 'ir'
+              ? '▼ 夜暗热源 (IR)'
+              : '▼ 浓云目标 (SAR)';
+        ctx.save();
+        ctx.font = '600 11px "Saira", "Noto Sans SC", sans-serif';
+        const w = ctx.measureText(tag).width + 14;
+        ctx.fillStyle = 'rgba(7, 12, 20, 0.9)';
+        roundedRect(ctx, tx - w * 0.5, st.y + 8, w, 21, 3);
+        ctx.fill();
+        ctx.strokeStyle = band.color;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+        ctx.fillStyle = band.color;
+        ctx.textAlign = 'center';
+        ctx.fillText(tag, tx, st.y + 22);
+        ctx.restore();
+      }
+    }
+  }
+
+  private drawCaptureStamps(ctx: CanvasRenderingContext2D): void {
+    for (const s of this.stamps) {
+      const alpha = clamp(s.life / (s.maxLife * 0.55), 0, 1);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = '700 12px "Saira", "Noto Sans SC", sans-serif';
+      const w = ctx.measureText(s.label).width + 18;
+      ctx.fillStyle = 'rgba(6, 18, 14, 0.92)';
+      roundedRect(ctx, s.x - w * 0.5, s.y - 34, w, 22, 3);
+      ctx.fill();
+      ctx.strokeStyle = BAND_META[s.band].color;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.fillStyle = '#dcfce7';
+      ctx.textAlign = 'center';
+      ctx.fillText(s.label, s.x, s.y - 19);
+      ctx.restore();
+    }
+  }
+
+  private drawStageChrome(ctx: CanvasRenderingContext2D, st: StageRect, viewX: number): void {
+    // Clean 1px architectural frame around Earth viewport
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(st.x, st.y, st.w, st.h);
+
+    // Top roll-angle ruler strip (integrated cleanly along top frame border)
+    const rulerY = st.y - 12;
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(st.x + 80, rulerY);
+    ctx.lineTo(st.x + st.w - 80, rulerY);
+    ctx.stroke();
+
+    const rollMarks = [-30, -15, 0, 15, 30];
+    ctx.font = '600 10.5px "Saira", monospace';
+    ctx.textAlign = 'center';
+    for (const deg of rollMarks) {
+      const mx = st.x + st.w * (0.5 + (deg / 64) * 0.72);
+      ctx.strokeStyle = deg === 0 ? '#4ade80' : 'rgba(148, 163, 184, 0.45)';
+      ctx.beginPath();
+      ctx.moveTo(mx, rulerY - 4);
+      ctx.lineTo(mx, rulerY + 4);
+      ctx.stroke();
+      ctx.fillStyle = deg === 0 ? '#86efac' : '#94a3b8';
+      ctx.fillText(deg === 0 ? '0° NADIR' : `${deg > 0 ? '+' : ''}${deg}°`, mx, rulerY - 7);
+    }
+
+    // Live roll-angle pointer triangle tracking swath center
+    const ptrX = viewX + st.swathW * 0.5;
+    ctx.fillStyle = BAND_META[this.activeBand].color;
+    ctx.beginPath();
+    ctx.moveTo(ptrX, rulerY + 6);
+    ctx.lineTo(ptrX - 5, rulerY - 2);
+    ctx.lineTo(ptrX + 5, rulerY - 2);
+    ctx.closePath();
+    ctx.fill();
+
+    // Top-right orbital pass readout pill (clear of top-right HUD cards & bottom-left controls)
+    const latDeg = (36.4 - this.scrollY * 0.0018).toFixed(2);
+    const orbitTag = `轨道 400 km · 星下点 ${latDeg}°N · 剩余 ${Math.ceil(this.timeLeft)}s`;
+    ctx.font = '600 11.5px "Saira", "Noto Sans SC", monospace';
+    const ow = ctx.measureText(orbitTag).width + 20;
+    ctx.fillStyle = 'rgba(6, 11, 18, 0.9)';
+    roundedRect(ctx, st.x + st.w - ow - 12, st.y + 10, ow, 22, 3);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.3)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = this.timeLeft < 18 ? '#fbbf24' : '#cbd5e1';
+    ctx.textAlign = 'right';
+    ctx.fillText(orbitTag, st.x + st.w - 22, st.y + 25);
+
+    // Bottom-right band capability micro-legend (keeps physical rules visible at a glance)
+    const legendText = 'Q 可见光(晴空)  ·  W 热红外(夜视)  ·  E 雷达SAR(穿云)';
+    const lw = ctx.measureText(legendText).width + 20;
+    ctx.fillStyle = 'rgba(6, 11, 18, 0.88)';
+    roundedRect(ctx, st.x + st.w - lw - 12, st.y + st.h - 32, lw, 22, 3);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = '#94a3b8';
+    ctx.textAlign = 'right';
+    ctx.fillText(legendText, st.x + st.w - 22, st.y + st.h - 17);
+  }
+
+  private drawPhysicsOverlay(
+    ctx: CanvasRenderingContext2D,
+    st: StageRect,
+    vx: number,
+    vy: number
+  ): void {
+    const info = BAND_META[this.activeBand];
+    const px = st.x + 14;
+    const py = st.y + 44;
+    const pw = 296;
+    const ph = 112;
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(5, 11, 20, 0.92)';
+    roundedRect(ctx, px, py, pw, ph, 4);
+    ctx.fill();
+    ctx.strokeStyle = info.color;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    ctx.fillStyle = info.color;
+    ctx.font = '700 12px "Saira", "Noto Sans SC", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(`遥感物理模式 · ${info.name}`, px + 12, py + 22);
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '500 11.5px "Saira", "Noto Sans SC", monospace';
+    ctx.fillText(`波段谱窗: ${info.wavelength} ｜ 地面分辨率: ${info.resolution}`, px + 12, py + 44);
+    ctx.fillText(
+      `侧摆姿态角: ${this.rollAngleDeg >= 0 ? '+' : ''}${this.rollAngleDeg.toFixed(1)}° ｜ 星下点速: 7.12 km/s`,
+      px + 12,
+      py + 64
+    );
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText(
+      this.activeBand === 'sar'
+        ? '物理原理: λ≈5.6cm 远大于云滴，发生瑞利透射无遮挡'
+        : this.activeBand === 'ir'
+          ? '物理原理: 普朗克黑体热辐射，无需日照即可夜间测温'
+          : '物理原理: 太阳反射光谱成像，分辨率最高但受云夜阻挡',
+      px + 12,
+      py + 86
+    );
+    ctx.fillText(`当前视场宽: ~${Math.round(st.swathW * 0.12)} km 刈幅`, px + 12, py + 102);
+
+    // Draw swath center roll angle arc inside viewfinder
+    const cx = vx + st.swathW * 0.5;
+    const cy = vy + st.swathH * 0.5;
+    ctx.strokeStyle = 'rgba(74, 222, 128, 0.55)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 38, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawFloatingBanner(
+    ctx: CanvasRenderingContext2D,
+    st: StageRect,
+    banner: FloatingBanner
+  ): void {
+    const alpha = clamp(banner.life / (banner.maxLife * 0.42), 0, 1);
+    const border =
+      banner.tone === 'nominal'
+        ? '#4ade80'
+        : banner.tone === 'caution'
+          ? '#f59e0b'
+          : banner.tone === 'critical'
+            ? '#ef4444'
+            : '#38bdf8';
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = '600 12.5px "Saira", "Noto Sans SC", sans-serif';
+    const w = Math.min(st.w - 40, ctx.measureText(banner.text).width + 32);
+    const x = st.x + (st.w - w) * 0.5;
+    const y = st.y + 38;
+
+    ctx.fillStyle = 'rgba(6, 11, 18, 0.94)';
+    roundedRect(ctx, x, y, w, 30, 4);
+    ctx.fill();
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    ctx.fillStyle = '#f1f5f9';
+    ctx.textAlign = 'center';
+    ctx.fillText(banner.text, x + w * 0.5, y + 20);
+    ctx.restore();
+  }
 }
 
 export const botanyGame: GameModule = {
   meta: META,
-
   mount(canvasHost: HTMLElement, host: GameHostAPI): GameInstance {
-    const hi = setupHiDPICanvas(canvasHost);
-    const { canvas, ctx } = hi;
-    const starfield = new StarfieldRenderer(130, 707);
-    const particles = new ParticleSystem();
-
-    let rafId = 0;
-    let lastTs = performance.now();
-    let elapsed = 0;
-    let levelIndex = host.getLevel();
-    let paused = host.isPaused();
-    let physicsOverlay = host.hud.isPhysicsOverlayEnabled();
-    let finished = false;
-    let destroyed = false;
-
-    // Plant & chamber simulation state
-    let growth = 0; // 0..1
-    let vitality = 100; // 0..100
-    let moisture = 58; // 0..100 (%)
-    let lampXNorm = 0.5; // 0.14..0.86
-    let redRatio = 0.32; // 0 (100% 450nm Blue) .. 1 (100% 660nm Red)
-    let fanOn = false;
-    let fanAngle = 0;
-    let fanSpeed = 0;
-    let boundaryLayer = 0; // 0..1 stagnant CO2 shell thickness
-    let photosynRate = 0.75; // 0..1
-    let chamberTemp = 23.5; // °C (fluctuates in L3)
-    let o2Produced = 0; // L cumulative
-    let stageIndex = 0;
-
-    // Interaction & scoring stats
-    let lastWaterTime = -5;
-    let waterBurstCount = 0;
-    let globulesSpawned = 0;
-    let globulesCaptured = 0;
-    let straySpawnTimer = 7.5;
-    let nextGlobuleId = 1;
-    let corridorTimeGood = 0;
-    let corridorTimeTotal = 0;
-    let spectrumTimeGood = 0;
-    let spectrumTimeTotal = 0;
-    let runSeconds = 0;
-    let dripPulseAnim = 0;
-    let warnBeepCooldown = 0;
-    let draggingLamp = false;
-    let hoverGlobuleId: number | null = null;
-    let hoverLamp = false;
-
-    const keysHeld = new Set<string>();
-    const toastCooldowns = new Map<string, number>();
-
-    let nodes: StemNode[] = [];
-    let globules: WaterGlobule[] = [];
-
-    // Tactile deck DOM references
-    let lampSlider: HTMLInputElement | null = null;
-    let lampValSpan: HTMLElement | null = null;
-    let specSlider: HTMLInputElement | null = null;
-    let specValSpan: HTMLElement | null = null;
-    let waterBtn: HTMLButtonElement | null = null;
-    let fanBtn: HTMLButtonElement | null = null;
-    let vacuumBtn: HTMLButtonElement | null = null;
-
-    function pushDebouncedToast(
-      key: string,
-      text: string,
-      tone: MetricStatus = 'info',
-      tag = '问天生态遥测',
-      cooldownSec = 8
-    ): void {
-      const last = toastCooldowns.get(key) ?? -999;
-      if (elapsed - last < cooldownSec) return;
-      toastCooldowns.set(key, elapsed);
-      host.hud.pushToast(text, tone, tag);
-    }
-
-    function getStages(): StageSpec[] {
-      return levelIndex === 0 ? ARABIDOPSIS_STAGES : WHEAT_STAGES;
-    }
-
-    function getCurrentStage(): StageSpec {
-      const stages = getStages();
-      let cur = stages[0];
-      for (const st of stages) {
-        if (growth >= st.minGrowth) cur = st;
-      }
-      return cur;
-    }
-
-    function getCabinetRect(w: number, h: number): CabinetRect {
-      const compact = h <= 720;
-      const topSafe = compact ? Math.max(100, h * 0.15) : Math.max(122, h * 0.16);
-      const bottomSafe = Math.min(h - (compact ? 86 : 138), h * 0.875);
-      const availH = Math.max(245, bottomSafe - topSafe);
-      const cabW = clamp(w * 0.58, 430, 740);
-      const cabH = clamp(availH, 245, 500);
-      const x = (w - cabW) * 0.5;
-      const y = topSafe + (availH - cabH) * 0.5;
-      const padX = 28;
-      const padTop = 34;
-      const padBottom = 18;
-      const innerX = x + padX;
-      const innerY = y + padTop;
-      const innerW = cabW - padX * 2;
-      const innerH = cabH - padTop - padBottom;
-      const trayH = Math.max(46, innerH * 0.17);
-      const trayY = innerY + innerH - trayH;
-      const railY = innerY + 14;
-      return { x, y, w: cabW, h: cabH, innerX, innerY, innerW, innerH, railY, trayY, trayH };
-    }
-
-    function plantPosToScreen(cab: CabinetRect, xNorm: number, yNorm: number): { x: number; y: number } {
-      const topCeiling = cab.railY + 34;
-      const rootSurface = cab.trayY + 3;
-      return {
-        x: cab.innerX + xNorm * cab.innerW,
-        y: lerp(rootSurface, topCeiling, yNorm),
-      };
-    }
-
-    function spawnWaterGlobule(xNorm: number, yNorm: number, vyUp = 0.08): void {
-      const angle = (Math.random() - 0.5) * 1.4;
-      globules.push({
-        id: nextGlobuleId++,
-        xNorm: clamp(xNorm, 0.12, 0.88),
-        yNorm: clamp(yNorm, 0.08, 0.78),
-        vx: Math.sin(angle) * (0.05 + Math.random() * 0.05),
-        vy: vyUp + Math.random() * 0.04,
-        radius: 13 + Math.random() * 7,
-        phase: Math.random() * Math.PI * 2,
-        age: 0,
-        capturing: false,
-      });
-      globulesSpawned += 1;
-    }
-
-    function captureGlobule(g: WaterGlobule, cab: CabinetRect): void {
-      if (g.capturing) return;
-      g.capturing = true;
-      globulesCaptured += 1;
-      const p = plantPosToScreen(cab, g.xNorm, g.yNorm);
-      particles.burst(p.x, p.y, 14, '#38bdf8', 85, 3.2, 0.5);
-      moisture = clamp(moisture + 4, 0, 100);
-      host.audio.playLock();
-      pushDebouncedToast(
-        'globule-captured',
-        '已通过微重力毛细抽吸回收悬浮水球，防止自由水淹闷根系或飘入电路！',
-        'nominal',
-        '表面张力管控',
-        9
-      );
-      globules = globules.filter((item) => item.id !== g.id);
-    }
-
-    function triggerCapillaryDrip(): void {
-      if (paused || finished) return;
-      const dtSinceLast = elapsed - lastWaterTime;
-      lastWaterTime = elapsed;
-      if (dtSinceLast < 1.05) {
-        waterBurstCount += 1;
-      } else {
-        waterBurstCount = 1;
-      }
-
-      dripPulseAnim = 1;
-      moisture = clamp(moisture + 10.5, 0, 100);
-      host.audio.playBeep(520 + moisture * 2.5, 0.065);
-
-      const { width, height } = hi.getSize();
-      const cab = getCabinetRect(width, height);
-      const rootPt = plantPosToScreen(cab, 0.5, 0.02);
-      particles.burst(rootPt.x, rootPt.y - 4, 7, '#38bdf8', 42, 2.4, 0.4);
-
-      if (moisture > 78 || waterBurstCount >= 3) {
-        const count = moisture > 88 ? 2 : 1;
-        for (let i = 0; i < count; i++) {
-          spawnWaterGlobule(0.35 + Math.random() * 0.3, 0.1 + Math.random() * 0.08, 0.07);
-        }
-        host.audio.playWarning();
-        pushDebouncedToast(
-          'overwater-globule',
-          '滴灌过猛！微重力下多余水分不往下渗，而是受表面张力聚成悬浮水球并造成根系缺氧，快点击水球回收！',
-          'caution',
-          '毛细过饱和告警',
-          6
-        );
-      }
-    }
-
-    function toggleFan(force?: boolean): void {
-      if (paused || finished) return;
-      fanOn = force !== undefined ? force : !fanOn;
-      host.audio.playSwitch();
-      if (fanBtn) {
-        fanBtn.classList.toggle('is-active', fanOn);
-        fanBtn.textContent = fanOn ? '循环风机: 开 [E]' : '循环风机: 关 [E]';
-      }
-      if (fanOn && boundaryLayer > 0.3) {
-        pushDebouncedToast(
-          'fan-clear',
-          '微型强制循环气流已启动，正在吹散叶片周围的静止 CO₂ 边界层，光合效率迅速回升！',
-          'nominal',
-          '微重力强制对流',
-          10
-        );
-      }
-    }
-
-    function syncDeckInputs(): void {
-      if (lampSlider) lampSlider.value = String(Math.round(lampXNorm * 100));
-      if (lampValSpan) lampValSpan.textContent = `${Math.round(lampXNorm * 100)}%`;
-      if (specSlider) specSlider.value = String(Math.round(redRatio * 100));
-      if (specValSpan) {
-        const b = Math.round((1 - redRatio) * 100);
-        const r = Math.round(redRatio * 100);
-        specValSpan.textContent = `蓝${b}/红${r}`;
-      }
-      if (fanBtn) {
-        fanBtn.classList.toggle('is-active', fanOn);
-        fanBtn.textContent = fanOn ? '循环风机: 开 [E]' : '循环风机: 关 [E]';
-      }
-      if (vacuumBtn) {
-        const cnt = globules.length;
-        vacuumBtn.textContent = cnt > 0 ? `回收水球 (${cnt})` : '回收水球: 净空';
-        vacuumBtn.classList.toggle('is-gold', cnt > 0);
-      }
-    }
-
-    function buildTactileDeck(): void {
-      const deck = host.hud.getTactileDeck();
-      host.hud.clearTactileDeck();
-
-      // Lamp position slider
-      const lampGroup = document.createElement('label');
-      lampGroup.className = 'deck-slider-group';
-      lampGroup.innerHTML = `<span>灯位</span>`;
-      lampSlider = document.createElement('input');
-      lampSlider.type = 'range';
-      lampSlider.min = '14';
-      lampSlider.max = '86';
-      lampSlider.value = String(Math.round(lampXNorm * 100));
-      lampSlider.addEventListener('input', () => {
-        lampXNorm = clamp(Number(lampSlider!.value) / 100, 0.14, 0.86);
-        syncDeckInputs();
-      });
-      lampValSpan = document.createElement('span');
-      lampValSpan.className = 'mono-num';
-      lampValSpan.style.minWidth = '34px';
-      lampGroup.append(lampSlider, lampValSpan);
-
-      // Spectrum slider
-      const specGroup = document.createElement('label');
-      specGroup.className = 'deck-slider-group';
-      specGroup.innerHTML = `<span>光谱</span>`;
-      specSlider = document.createElement('input');
-      specSlider.type = 'range';
-      specSlider.min = '0';
-      specSlider.max = '100';
-      specSlider.value = String(Math.round(redRatio * 100));
-      specSlider.addEventListener('input', () => {
-        redRatio = clamp(Number(specSlider!.value) / 100, 0, 1);
-        syncDeckInputs();
-      });
-      specValSpan = document.createElement('span');
-      specValSpan.className = 'mono-num';
-      specValSpan.style.minWidth = '64px';
-      specGroup.append(specSlider, specValSpan);
-
-      // Capillary drip button
-      waterBtn = document.createElement('button');
-      waterBtn.type = 'button';
-      waterBtn.className = 'deck-ctrl-btn';
-      waterBtn.textContent = '毛细滴灌 [Space]';
-      waterBtn.addEventListener('click', () => {
-        waterBtn?.blur();
-        triggerCapillaryDrip();
-      });
-
-      // Micro Circulation Fan toggle
-      fanBtn = document.createElement('button');
-      fanBtn.type = 'button';
-      fanBtn.className = 'deck-ctrl-btn';
-      fanBtn.textContent = '循环风机: 关 [E]';
-      fanBtn.addEventListener('click', () => {
-        fanBtn?.blur();
-        toggleFan();
-      });
-
-      deck.append(lampGroup, specGroup, waterBtn, fanBtn);
-
-      if (levelIndex === 2) {
-        vacuumBtn = document.createElement('button');
-        vacuumBtn.type = 'button';
-        vacuumBtn.className = 'deck-ctrl-btn';
-        vacuumBtn.textContent = '回收水球: 净空';
-        vacuumBtn.addEventListener('click', () => {
-          vacuumBtn?.blur();
-          if (paused || finished) return;
-          if (globules.length > 0) {
-            const { width, height } = hi.getSize();
-            captureGlobule(globules[0], getCabinetRect(width, height));
-            syncDeckInputs();
-          } else {
-            host.audio.playClick();
-          }
-        });
-        deck.appendChild(vacuumBtn);
-      } else {
-        vacuumBtn = null;
-      }
-
-      syncDeckInputs();
-    }
-
-    function initLevel(idx: number): void {
-      levelIndex = clamp(idx, 0, META.levels.length - 1);
-      finished = false;
-      growth = 0.04;
-      vitality = 100;
-      moisture = levelIndex === 2 ? 54 : 58;
-      lampXNorm = levelIndex === 0 ? 0.34 : 0.5;
-      redRatio = levelIndex === 0 ? 0.36 : 0.25;
-      fanOn = false;
-      fanSpeed = 0;
-      boundaryLayer = 0.06;
-      photosynRate = 0.7;
-      chamberTemp = 23.5;
-      o2Produced = 0;
-      stageIndex = 0;
-      lastWaterTime = -5;
-      waterBurstCount = 0;
-      globulesSpawned = 0;
-      globulesCaptured = 0;
-      straySpawnTimer = 6.5;
-      corridorTimeGood = 0;
-      corridorTimeTotal = 0;
-      spectrumTimeGood = 0;
-      spectrumTimeTotal = 0;
-      runSeconds = 0;
-      dripPulseAnim = 0;
-      warnBeepCooldown = 0;
-      draggingLamp = false;
-      hoverGlobuleId = null;
-
-      nodes = [
-        { xNorm: 0.5, yNorm: 0.0, growthAt: 0, leafSeed: 0.7 },
-        { xNorm: 0.5, yNorm: 0.035, growthAt: 0.04, leafSeed: 1.9 },
-      ];
-      globules = [];
-      particles.clear();
-      toastCooldowns.clear();
-
-      host.hud.setObjective(META.levels[levelIndex].objective);
-      host.hud.setMetrics([
-        { id: 'growth', label: '培育进度', value: '4% · 萌发', ratio: 0.04, status: 'info' },
-        { id: 'vitality', label: '株体活力', value: '100%', ratio: 1, status: 'nominal' },
-        { id: 'moisture', label: '基质含水', value: '58%', ratio: 0.58, status: 'nominal' },
-        {
-          id: 'photosyn',
-          label: levelIndex === 0 ? '向光对准' : '光合 / 气膜',
-          value: '72%',
-          ratio: 0.72,
-          status: 'nominal',
-        },
-      ]);
-
-      buildTactileDeck();
-
-      if (levelIndex === 0) {
-        pushDebouncedToast(
-          'l1-intro',
-          '失重环境没有“上下”之分！向右拖动顶部 LED 灯架，利用植物向光性把拟南芥引导进绿色光学通道。',
-          'info',
-          '问天生物实验 L1',
-          20
-        );
-      } else if (levelIndex === 1) {
-        pushDebouncedToast(
-          'l2-intro',
-          '小麦全周期培育启动：萌发与拔节期保持蓝光主导(450nm)，同时留意叶片灰白 CO₂ 静止气膜并开启循环风机！',
-          'info',
-          '问天生物实验 L2',
-          20
-        );
-      } else {
-        pushDebouncedToast(
-          'l3-intro',
-          '密闭共生挑战：高代谢叠加舱温热波动，随时点击回收游离悬浮水球，在 >70% 活力下冲刺 100% 结籽收获！',
-          'info',
-          '问天生物实验 L3',
-          20
-        );
-      }
-    }
-
-    function finishAttempt(won: boolean, failReason?: string): void {
-      if (finished) return;
-      finished = true;
-
-      const corridorPct =
-        corridorTimeTotal > 0 ? Math.round((corridorTimeGood / corridorTimeTotal) * 100) : 100;
-      const specPct =
-        spectrumTimeTotal > 0 ? Math.round((spectrumTimeGood / spectrumTimeTotal) * 100) : 100;
-
-      let stars: 0 | 1 | 2 | 3 = 0;
-      if (won) {
-        if (levelIndex === 0) {
-          stars = vitality >= 86 && corridorPct >= 72 ? 3 : vitality >= 70 ? 2 : 1;
-        } else if (levelIndex === 1) {
-          stars = vitality >= 84 && specPct >= 70 ? 3 : vitality >= 68 ? 2 : 1;
-        } else {
-          stars = vitality >= 86 && globules.length === 0 ? 3 : vitality >= 76 ? 2 : 1;
-        }
-      }
-
-      const score = won
-        ? Math.round(
-            420 +
-              vitality * 3.8 +
-              (levelIndex === 0 ? corridorPct * 1.8 : specPct * 1.8) +
-              clamp(120 - runSeconds * 1.5, 0, 120)
-          )
-        : Math.round(growth * 320);
-
-      const scienceCards = [
-        {
-          title: '微重力下以“向光性”替代向地性',
-          gameAction: '你通过左右移动顶部红蓝 LED 灯架，牵引失去重力方向感的拟南芥茎尖沿预定光学通道生长并顺利开花。',
-          realStationFact:
-            '在轨失重环境中，植物平衡石不再沉降，失去了向地性指引；问天实验舱生命生态柜通过定向 LED 照明激发向光素信号，让茎叶朝光源定向舒展。',
-          realData: '真实参数：蓝光 450 nm 主导向光性与株型紧凑 | 问天实验柜拟南芥在轨开花结实',
-          codexId: 'botany-phototropism',
-        },
-        {
-          title: '无对流静止边界层与四阶段光谱调控',
-          gameAction: '你在萌发拔节期以蓝光壮苗、抽穗结籽期切换红光加速灌浆，并用微型循环风机吹散了叶片周围缺 CO₂ 的静止气膜。',
-          realStationFact:
-            '失重下冷热气体不会浮力对流，植物叶片周围迅速形成缺 CO₂ 的静止扩散边界层；问天生物柜通过强制微循环通风与动态红蓝光谱，在国际上首次完成水稻“从种子到种子”全生命周期培育。',
-          realData: '真实参数：红光 660 nm 促进光合与成花 | 空间水稻全周期培育 120 天收获再生稻种',
-          codexId: 'botany-convection',
-        },
-        {
-          title: '表面张力主导与闭环毛细供水生态',
-          gameAction: '你在温度与蒸腾波动中少量多次毛细供水，并及时回收了表面张力聚成的失重游离水球，守住了根系呼吸与密闭产氧平衡。',
-          realStationFact:
-            '空间站无法用常规水壶浇花，自由水会包裹根系造成窒息或飘入精密仪器；太空植物栽培盒采用多孔陶粒基质依靠毛细力精准稳水，为未来月球/火星基地受控生态生保奠基。',
-          realData: '真实参数：多孔介质毛细张力稳水 45–75% | 植物光合产氧同步吸收乘组 CO₂',
-          codexId: 'botany-capillary',
-        },
-      ];
-
-      const baseCard = scienceCards[levelIndex];
-      const finalScienceCard = won
-        ? baseCard
-        : {
-            ...baseCard,
-            gameAction: `本次培育未能完成收获（最终进度 ${Math.round(growth * 100)}%）：${(failReason ?? '株体活力耗尽').replace(/。+$/, '')}。下次请注意少量多次毛细滴灌、维持 45–75% 绿区湿度并及时开启循环风机。`,
-          };
-
-      const result: GameResult = {
-        levelIndex,
-        won,
-        stars,
-        score,
-        summary: won
-          ? levelIndex === 0
-            ? '拟南芥沿光学通道定向绽放白花，成功验证微重力向光引导与毛细供水！'
-            : levelIndex === 1
-              ? '矮秆小麦顺利完成萌发→拔节→抽穗→结籽全周期，金色麦穗丰收在轨！'
-              : `密闭生物生态柜以 ${Math.round(vitality)}% 高活力收获成熟太空种子，累计制氧 ${o2Produced.toFixed(1)} L！`
-          : failReason ?? '株体活力耗尽，生态培育中止，请调整湿度与气流后重新培育。',
-        metrics: [
-          {
-            label: '最终培育进度',
-            value: `${Math.round(growth * 100)}%`,
-            status: won ? 'nominal' : 'critical',
-          },
-          {
-            label: '收获株体活力',
-            value: `${Math.round(vitality)}%`,
-            status: vitality >= 75 ? 'nominal' : vitality >= 50 ? 'caution' : 'critical',
-          },
-          levelIndex === 0
-            ? {
-                label: '光学通道对准率',
-                value: `${corridorPct}%`,
-                status: corridorPct >= 70 ? 'nominal' : 'caution',
-              }
-            : {
-                label: '光谱阶段匹配率',
-                value: `${specPct}%`,
-                status: specPct >= 68 ? 'nominal' : 'caution',
-              },
-          {
-            label: '悬浮水球管控',
-            value:
-              globulesSpawned === 0
-                ? '零溢水 (完美)'
-                : `回收 ${globulesCaptured}/${globulesSpawned}`,
-            status: globules.length === 0 ? 'nominal' : 'caution',
-          },
-        ],
-        scienceCard: finalScienceCard,
-      };
-
-      host.completeLevel(result);
-    }
-
-    function updateSimulation(dt: number): void {
-      if (paused || finished) return;
-      elapsed += dt;
-      runSeconds += dt;
-      dripPulseAnim = Math.max(0, dripPulseAnim - dt * 2.2);
-      warnBeepCooldown = Math.max(0, warnBeepCooldown - dt);
-
-      // Keyboard smooth control for lamp & spectrum (no forbidden global keys!)
-      const lampSpeed = 0.48;
-      if (keysHeld.has('a') || keysHeld.has('arrowleft')) {
-        lampXNorm = clamp(lampXNorm - lampSpeed * dt, 0.14, 0.86);
-        syncDeckInputs();
-      }
-      if (keysHeld.has('d') || keysHeld.has('arrowright')) {
-        lampXNorm = clamp(lampXNorm + lampSpeed * dt, 0.14, 0.86);
-        syncDeckInputs();
-      }
-      if (keysHeld.has('q')) {
-        redRatio = clamp(redRatio - 0.55 * dt, 0, 1);
-        syncDeckInputs();
-      }
-      if (keysHeld.has('c')) {
-        redRatio = clamp(redRatio + 0.55 * dt, 0, 1);
-        syncDeckInputs();
-      }
-
-      // Fan kinematics
-      const targetFanSpeed = fanOn ? 14 : 0;
-      fanSpeed = lerp(fanSpeed, targetFanSpeed, clamp(dt * 4.5, 0, 1));
-      fanAngle += fanSpeed * dt;
-
-      // Chamber temperature shift in L3
-      if (levelIndex === 2) {
-        chamberTemp = 24.2 + Math.sin(runSeconds * 0.24) * 4.8 + Math.cos(runSeconds * 0.11) * 1.4;
-      } else {
-        chamberTemp = 23.0 + Math.sin(runSeconds * 0.15) * 0.6;
-      }
-
-      // Moisture evaporation (increases with fan, plant leaf size, and L3 thermal highs)
-      const tempFactor = levelIndex === 2 ? 1 + Math.max(0, chamberTemp - 24) * 0.12 : 1;
-      const baseEvap = (levelIndex === 0 ? 1.55 : levelIndex === 1 ? 1.85 : 2.35) * tempFactor;
-      const fanEvap = fanOn ? 1.45 : 0;
-      const foliageEvap = growth * 0.9;
-      moisture = clamp(moisture - (baseEvap + fanEvap + foliageEvap) * dt, 0, 100);
-
-      // Stagnant CO2 boundary layer in microgravity (prominent in L2 & L3)
-      const blBuildRate =
-        levelIndex === 0 ? 0.014 : levelIndex === 1 ? 0.072 + growth * 0.045 : 0.085 + growth * 0.055;
-      if (fanOn) {
-        boundaryLayer = clamp(boundaryLayer - 0.34 * dt, 0, 1);
-      } else {
-        boundaryLayer = clamp(boundaryLayer + blBuildRate * dt, 0, 1);
-      }
-
-      if (levelIndex >= 1 && boundaryLayer > 0.52 && !fanOn) {
-        pushDebouncedToast(
-          'bl-warn',
-          '叶片周围已积聚灰白 CO₂ 静止边界层！失重没有自然对流，请按 E 或点击按钮开启循环风机！',
-          'caution',
-          '无对流气膜告警',
-          9
-        );
-      }
-
-      // Occasional stray condensation/capillary water globules in L3
-      if (levelIndex === 2) {
-        straySpawnTimer -= dt;
-        if (straySpawnTimer <= 0 && globules.length < 3) {
-          straySpawnTimer = 8.5 + Math.random() * 4.0;
-          spawnWaterGlobule(0.24 + Math.random() * 0.52, 0.14 + Math.random() * 0.12, 0.06);
-          host.audio.playWarning();
-          pushDebouncedToast(
-            'l3-stray-water',
-            '高蒸腾凝露形成了失重游离水球！点击画布上的水球（或点击下方吸回按钮）迅速回收！',
-            'caution',
-            '游离水珠预警',
-            8
-          );
-          syncDeckInputs();
-        }
-      }
-
-      // Update floating water globules in zero-G
-      let rootGlobules = 0;
-      let railGlobules = 0;
-      for (const g of globules) {
-        g.age += dt;
-        g.phase += dt * 3.8;
-        // Fan pushes globules gently rightward!
-        if (fanOn) {
-          g.vx += 0.08 * dt;
-        }
-        // Subtle micro-drift damping
-        g.vx = clamp(g.vx, -0.14, 0.14);
-        g.vy = clamp(g.vy, -0.12, 0.12);
-        g.xNorm += g.vx * dt;
-        g.yNorm += g.vy * dt;
-
-        if (g.xNorm < 0.09) {
-          g.xNorm = 0.09;
-          g.vx = Math.abs(g.vx) * 0.85;
-        } else if (g.xNorm > 0.91) {
-          g.xNorm = 0.91;
-          g.vx = -Math.abs(g.vx) * 0.85;
-        }
-        if (g.yNorm < 0.06) {
-          g.yNorm = 0.06;
-          g.vy = Math.abs(g.vy) * 0.85;
-        } else if (g.yNorm > 0.88) {
-          g.yNorm = 0.88;
-          g.vy = -Math.abs(g.vy) * 0.85;
-        }
-
-        if (g.yNorm < 0.24) rootGlobules += 1;
-        if (g.yNorm > 0.78) railGlobules += 1;
-      }
-
-      // Stage & Spectrum evaluation
-      const stages = getStages();
-      const stage = getCurrentStage();
-      const newStageIdx = stages.indexOf(stage);
-      if (newStageIdx !== stageIndex) {
-        stageIndex = newStageIdx;
-        host.audio.playLock();
-        pushDebouncedToast(
-          `stage-${stageIndex}`,
-          `进入【${stage.name}期】！建议光谱：${stage.spectrumHint}。`,
-          'info',
-          '生长阶段跃迁',
-          4
-        );
-      }
-
-      const tip = nodes[nodes.length - 1];
-      const lampDistX = Math.abs(lampXNorm - tip.xNorm);
-      const lightAlign = clamp(1 - lampDistX / 0.36, 0.15, 1);
-
-      const inIdealSpectrum = redRatio >= stage.idealRedMin && redRatio <= stage.idealRedMax;
-      const specCenter = (stage.idealRedMin + stage.idealRedMax) * 0.5;
-      const specHalf = (stage.idealRedMax - stage.idealRedMin) * 0.5;
-      const specErr = Math.max(0, Math.abs(redRatio - specCenter) - specHalf);
-      const spectrumScore = clamp(1 - specErr * 2.2, 0.25, 1);
-
-      spectrumTimeTotal += dt;
-      if (inIdealSpectrum) spectrumTimeGood += dt;
-
-      // Moisture factor (ideal 45..75%)
-      const inMoistureGreen = moisture >= 45 && moisture <= 75;
-      let moistureScore = 1;
-      if (moisture < 45) moistureScore = clamp(moisture / 45, 0.12, 1);
-      else if (moisture > 75) moistureScore = clamp(1 - (moisture - 75) / 30, 0.2, 1);
-
-      // Boundary layer penalty
-      const gasExchangeScore = clamp(1 - Math.max(0, boundaryLayer - 0.22) * 1.15, 0.15, 1);
-
-      // Corridor alignment (crucial in L1!)
-      const corridorTargetX = getCorridorCenterX(levelIndex, growth);
-      const corridorErr = Math.abs(tip.xNorm - corridorTargetX);
-      const inCorridor = levelIndex === 0 ? corridorErr <= 0.135 : true;
-      corridorTimeTotal += dt;
-      if (inCorridor) corridorTimeGood += dt;
-
-      // Effective Photosynthesis Rate (0..1)
-      photosynRate = clamp(
-        lightAlign * 0.32 +
-          spectrumScore * 0.32 +
-          moistureScore * 0.2 +
-          gasExchangeScore * 0.16,
-        0.08,
-        1
-      );
-
-      // Growth rate (tuned so each level takes ~36-48s of engaged play)
-      const baseGrowthSpeed = levelIndex === 0 ? 0.0255 : levelIndex === 1 ? 0.0235 : 0.0265;
-      const corridorBoost = levelIndex === 0 ? (inCorridor ? 1.15 : 0.55) : 1.0;
-      const dGrowth = baseGrowthSpeed * (0.28 + photosynRate * 1.02) * corridorBoost * dt;
-      growth = clamp(growth + dGrowth, 0, 1);
-      o2Produced += photosynRate * growth * dt * 1.45;
-
-      // Extend procedural stem nodes upward, bending dynamically toward lampXNorm (phototropism!)
-      const targetTipY = clamp(growth * 0.84, 0.035, 0.85);
-      const lastNode = nodes[nodes.length - 1];
-      const stepY = 0.036;
-      if (targetTipY - lastNode.yNorm >= stepY) {
-        const pull = clamp(lampXNorm - lastNode.xNorm, -0.35, 0.35);
-        const bendFactor = levelIndex === 0 ? 0.28 : 0.16;
-        const nextX = clamp(lastNode.xNorm + pull * bendFactor, 0.14, 0.86);
-        nodes.push({
-          xNorm: nextX,
-          yNorm: lastNode.yNorm + stepY,
-          growthAt: growth,
-          leafSeed: nodes.length * 1.73 + levelIndex * 0.9,
-        });
-      } else {
-        // Gentle live phototropic lean on the newest apical tip
-        const prev = nodes[nodes.length - 2];
-        const desiredX = clamp(prev.xNorm + clamp(lampXNorm - prev.xNorm, -0.22, 0.22) * 0.22, 0.14, 0.86);
-        lastNode.xNorm = lerp(lastNode.xNorm, desiredX, dt * 1.6);
-        lastNode.yNorm = Math.max(lastNode.yNorm, targetTipY);
-      }
-
-      // Vitality update: stress drains vitality; healthy conditions slowly recover it!
-      let vitDelta = 0;
-      if (moisture < 28) {
-        vitDelta -= 6.5;
-        pushDebouncedToast(
-          'dry-crit',
-          '多孔陶粒严重缺水！请轻按 Space 毛细微量滴灌补充水分。',
-          'critical',
-          '基质干旱告警',
-          7
-        );
-      } else if (moisture < 42) {
-        vitDelta -= 1.8;
-      } else if (moisture > 84) {
-        vitDelta -= 5.8;
-        pushDebouncedToast(
-          'wet-crit',
-          '根系过饱和缺氧！微重力下水膜会包裹根毛阻碍呼吸，停止浇水并开启风机加速蒸发！',
-          'critical',
-          '根系窒息告警',
-          7
-        );
-      }
-
-      if (levelIndex >= 1 && boundaryLayer > 0.72) {
-        vitDelta -= 4.2;
-      }
-      if (levelIndex === 0 && !inCorridor && growth > 0.15) {
-        vitDelta -= 2.1;
-        pushDebouncedToast(
-          'corridor-drift',
-          '幼苗偏离光学引导通道！把顶部 LED 灯架移到通道前方，利用向光性把茎尖拉回来！',
-          'caution',
-          '向光定向提示',
-          8
-        );
-      }
-      if (levelIndex >= 1 && !inIdealSpectrum && growth > 0.2) {
-        vitDelta -= 1.4;
-      }
-      if (globules.length > 0) {
-        vitDelta -= rootGlobules * 2.4 + railGlobules * 3.0 + (globules.length - rootGlobules - railGlobules) * 0.6;
-      }
-
-      // Gentle recovery when everything is thriving
-      if (inMoistureGreen && boundaryLayer < 0.45 && globules.length === 0 && photosynRate > 0.68) {
-        vitDelta += levelIndex === 2 ? 2.6 : 2.1;
-      }
-
-      vitality = clamp(vitality + vitDelta * dt, 0, 100);
-
-      if (vitDelta < -4 && warnBeepCooldown <= 0) {
-        host.audio.playWarning();
-        warnBeepCooldown = 3.2;
-      }
-
-      // Emit O2 photosynthesis sparkle motes from healthy canopy
-      if (photosynRate > 0.62 && Math.random() < dt * (3 + growth * 7)) {
-        const { width, height } = hi.getSize();
-        const cab = getCabinetRect(width, height);
-        const pick = nodes[Math.max(1, Math.floor(Math.random() * nodes.length))];
-        const sp = plantPosToScreen(cab, pick.xNorm, pick.yNorm);
-        particles.spawn({
-          x: sp.x + (Math.random() - 0.5) * 28,
-          y: sp.y + (Math.random() - 0.5) * 18,
-          vx: (fanOn ? 36 : 0) + (Math.random() - 0.5) * 14,
-          vy: -14 - Math.random() * 14,
-          life: 1.1,
-          size: 2.3,
-          color: levelIndex === 2 ? '#86efac' : '#4ade80',
-        });
-      }
-
-      particles.update(dt);
-
-      // Update HUD Telemetry cleanly
-      const moistStatus: MetricStatus =
-        moisture < 30 || moisture > 85
-          ? 'critical'
-          : moisture < 45 || moisture > 75
-            ? 'caution'
-            : 'nominal';
-      const vitStatus: MetricStatus =
-        vitality < 40 ? 'critical' : vitality < 70 ? 'caution' : 'nominal';
-      const photoVal =
-        levelIndex === 0
-          ? inCorridor
-            ? `已对准 · ${Math.round(photosynRate * 100)}%`
-            : `偏离通道`
-          : boundaryLayer > 0.55
-            ? `气膜阻塞 · ${Math.round(photosynRate * 100)}%`
-            : `${Math.round(photosynRate * 100)}%`;
-      const photoStatus: MetricStatus =
-        levelIndex === 0
-          ? inCorridor
-            ? 'nominal'
-            : 'caution'
-          : boundaryLayer > 0.65
-            ? 'critical'
-            : boundaryLayer > 0.42 || !inIdealSpectrum
-              ? 'caution'
-              : 'nominal';
-
-      host.hud.updateMetric('growth', {
-        value: `${Math.round(growth * 100)}% · ${stage.name}`,
-        ratio: growth,
-        status: growth >= 0.85 ? 'nominal' : 'info',
-      });
-      host.hud.updateMetric('vitality', {
-        value: `${Math.round(vitality)}%`,
-        ratio: vitality / 100,
-        status: vitStatus,
-      });
-      host.hud.updateMetric('moisture', {
-        value: `${Math.round(moisture)}%`,
-        ratio: moisture / 100,
-        status: moistStatus,
-      });
-      host.hud.updateMetric('photosyn', {
-        value: photoVal,
-        ratio: photosynRate,
-        status: photoStatus,
-      });
-      if (vacuumBtn) syncDeckInputs();
-
-      // Win / Fail checks
-      if (vitality <= 0.1) {
-        finishAttempt(false, '株体活力归零（缺水/过涝或气膜长期窒息），培育失败。');
-        return;
-      }
-      if (growth >= 1) {
-        if (levelIndex === 2 && vitality < 70) {
-          finishAttempt(
-            false,
-            `种子虽已成熟，但最终活力仅 ${Math.round(vitality)}%（未达到密闭生态 >70% 考核标准）。`
-          );
-        } else {
-          finishAttempt(true);
-        }
-      }
-    }
-
-    function drawScene(): void {
-      const { width: w, height: h } = hi.getSize();
-      if (!drawBakedBackdrop(ctx, 'lab-interior', w, h, 0.22, 0.34)) {
-        starfield.draw(ctx, w, h, elapsed, elapsed * 2, elapsed * 0.8);
-      }
-
-      const cab = getCabinetRect(w, h);
-
-      ctx.save();
-
-      // ---- 1. Wentian Cabinet Outer Chassis (flat dark-slate fill, zero clip/gradients) ----
-      ctx.fillStyle = '#1b283c';
-      ctx.beginPath();
-      ctx.roundRect(cab.x, cab.y, cab.w, cab.h, 14);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(186, 218, 255, 0.45)';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
-      // Machined stainless mounting bolts (flat circles)
-      const boltOff = 12;
-      const bolts = [
-        [cab.x + boltOff, cab.y + boltOff],
-        [cab.x + cab.w - boltOff, cab.y + boltOff],
-        [cab.x + boltOff, cab.y + cab.h - boltOff],
-        [cab.x + cab.w - boltOff, cab.y + cab.h - boltOff],
-      ];
-      for (const [bx, by] of bolts) {
-        ctx.fillStyle = '#64748b';
-        ctx.beginPath();
-        ctx.arc(bx, by, 3.6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#0f172a';
-        ctx.lineWidth = 0.9;
-        ctx.stroke();
-      }
-
-      // Top nameplate bar
-      const stage = getCurrentStage();
-      ctx.font = '700 11px "JetBrains Mono", monospace';
-      ctx.fillStyle = '#94a3b8';
-      ctx.fillText('WENTIAN BIO-CABINET // 问天生命生态实验柜', cab.innerX, cab.y + 21);
-
-      const specHintColor =
-        redRatio >= stage.idealRedMin && redRatio <= stage.idealRedMax ? '#4ade80' : '#fbbf24';
-      ctx.textAlign = 'right';
-      ctx.fillStyle = specHintColor;
-      ctx.font = '600 11px "Noto Sans SC", sans-serif';
-      ctx.fillText(
-        `【${stage.name}期】${stage.spectrumHint}`,
-        cab.innerX + cab.innerW,
-        cab.y + 21
-      );
-      ctx.textAlign = 'left';
-
-      // ---- 2. Cabinet Interior Chamber Background (flat deep slate, zero gradient/clip) ----
-      ctx.fillStyle = '#0c1626';
-      ctx.beginPath();
-      ctx.roundRect(cab.innerX, cab.innerY, cab.innerW, cab.innerH, 8);
-      ctx.fill();
-      ctx.save();
-
-      // Subtle metallic interior grid lines
-      ctx.strokeStyle = 'rgba(148, 185, 235, 0.06)';
-      ctx.lineWidth = 1;
-      for (let gx = cab.innerX + 40; gx < cab.innerX + cab.innerW; gx += 48) {
-        ctx.beginPath();
-        ctx.moveTo(gx, cab.innerY);
-        ctx.lineTo(gx, cab.trayY);
-        ctx.stroke();
-      }
-      for (let gy = cab.innerY + 40; gy < cab.trayY; gy += 44) {
-        ctx.beginPath();
-        ctx.moveTo(cab.innerX, gy);
-        ctx.lineTo(cab.innerX + cab.innerW, gy);
-        ctx.stroke();
-      }
-
-      // ---- 3. Target Optical Growth Corridor (L1 prominent curved guide) ----
-      if (levelIndex === 0) {
-        const halfCorridorPx = cab.innerW * 0.13;
-        ctx.save();
-        ctx.beginPath();
-        const steps = 28;
-        for (let i = 0; i <= steps; i++) {
-          const g = i / steps;
-          const pt = plantPosToScreen(cab, getCorridorCenterX(0, g), g * 0.85);
-          if (i === 0) ctx.moveTo(pt.x - halfCorridorPx, pt.y);
-          else ctx.lineTo(pt.x - halfCorridorPx, pt.y);
-        }
-        for (let i = steps; i >= 0; i--) {
-          const g = i / steps;
-          const pt = plantPosToScreen(cab, getCorridorCenterX(0, g), g * 0.85);
-          ctx.lineTo(pt.x + halfCorridorPx, pt.y);
-        }
-        ctx.closePath();
-        ctx.fillStyle = 'rgba(74, 222, 128, 0.08)';
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(74, 222, 128, 0.35)';
-        ctx.setLineDash([6, 5]);
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // Target beacon ring at current growth + lead height
-        const leadG = clamp(growth + 0.08, 0.08, 0.96);
-        const beacon = plantPosToScreen(cab, getCorridorCenterX(0, leadG), leadG * 0.85);
-        const pulse = 1 + Math.sin(elapsed * 4.5) * 0.12;
-        ctx.strokeStyle = 'rgba(74, 222, 128, 0.78)';
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.arc(beacon.x, beacon.y, 13 * pulse, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.font = '600 10px "Noto Sans SC", sans-serif';
-        ctx.fillStyle = 'rgba(134, 239, 172, 0.85)';
-        ctx.fillText('向光靶区', beacon.x + 17, beacon.y + 3);
-        ctx.restore();
-      }
-
-      // ---- 4. Flat Translucent LED Light Cone (450nm Blue <-> 660nm Red, zero gradients/lighter) ----
-      const lampX = cab.innerX + lampXNorm * cab.innerW;
-      const lampW = Math.min(136, cab.innerW * 0.24);
-      const rCol = Math.round(lerp(56, 244, redRatio));
-      const gCol = Math.round(lerp(130, 63, redRatio));
-      const bCol = Math.round(lerp(246, 118, redRatio));
-      const specRgb = `${rCol}, ${gCol}, ${bCol}`;
-
-      ctx.fillStyle = `rgba(${specRgb}, 0.14)`;
-      ctx.beginPath();
-      ctx.moveTo(Math.max(cab.innerX + 2, lampX - lampW * 0.44), cab.railY + 18);
-      ctx.lineTo(Math.min(cab.innerX + cab.innerW - 2, lampX + lampW * 0.44), cab.railY + 18);
-      ctx.lineTo(Math.min(cab.innerX + cab.innerW - 2, lampX + lampW * 1.48), cab.trayY);
-      ctx.lineTo(Math.max(cab.innerX + 2, lampX - lampW * 1.48), cab.trayY);
-      ctx.closePath();
-      ctx.fill();
-
-      // Inner photon core trapezoid
-      ctx.fillStyle = `rgba(${specRgb}, 0.11)`;
-      ctx.beginPath();
-      ctx.moveTo(Math.max(cab.innerX + 2, lampX - lampW * 0.28), cab.railY + 18);
-      ctx.lineTo(Math.min(cab.innerX + cab.innerW - 2, lampX + lampW * 0.28), cab.railY + 18);
-      ctx.lineTo(Math.min(cab.innerX + cab.innerW - 2, lampX + lampW * 0.78), cab.trayY);
-      ctx.lineTo(Math.max(cab.innerX + 2, lampX - lampW * 0.78), cab.trayY);
-      ctx.closePath();
-      ctx.fill();
-
-      // ---- 5. Left Wall Micro-Circulation Fan & Right Exhaust + Airflow Streamlines ----
-      const fanCx = cab.innerX + 26;
-      const fanCy = lerp(cab.railY + 46, cab.trayY - 26, 0.52);
-      const fanR = 21;
-
-      // Animated forced airflow streamlines when fan is spinning
-      if (fanSpeed > 0.6) {
-        const alpha = clamp(fanSpeed / 14, 0, 1) * 0.48;
-        ctx.save();
-        ctx.strokeStyle = `rgba(125, 211, 252, ${alpha})`;
-        ctx.lineWidth = 1.6;
-        for (let row = 0; row < 5; row++) {
-          const sy = cab.railY + 48 + row * ((cab.trayY - cab.railY - 76) / 4);
-          const flowOffset = (elapsed * 195 + row * 47) % (cab.innerW - 70);
-          const xStart = cab.innerX + 46 + flowOffset;
-          const segLen = 58;
-          ctx.beginPath();
-          ctx.moveTo(xStart, sy + Math.sin(elapsed * 5 + row) * 3);
-          ctx.quadraticCurveTo(
-            xStart + segLen * 0.5,
-            sy - 5 + Math.cos(elapsed * 4 + row) * 3,
-            Math.min(cab.innerX + cab.innerW - 22, xStart + segLen),
-            sy + Math.sin(elapsed * 5 + row + 1) * 3
-          );
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-
-      // Fan housing
-      ctx.save();
-      ctx.fillStyle = '#16253d';
-      ctx.strokeStyle = fanOn ? '#38bdf8' : '#475569';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(fanCx, fanCy, fanR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      // Fan blades
-      ctx.translate(fanCx, fanCy);
-      ctx.rotate(fanAngle);
-      for (let b = 0; b < 5; b++) {
-        ctx.rotate((Math.PI * 2) / 5);
-        ctx.fillStyle = fanOn ? '#7dd3fc' : '#64748b';
-        ctx.beginPath();
-        ctx.ellipse(7, 0, 7.5, 3.2, 0.25, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.fillStyle = '#0f172a';
-      ctx.beginPath();
-      ctx.arc(0, 0, 4.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-
-      ctx.font = '600 9.5px "JetBrains Mono", monospace';
-      ctx.fillStyle = fanOn ? '#7dd3fc' : '#64748b';
-      ctx.fillText(fanOn ? 'FAN ON' : 'FAN OFF', cab.innerX + 8, fanCy + fanR + 13);
-
-      // Right wall sensor strip (Temp / O2 telemetry)
-      const sensorX = cab.innerX + cab.innerW - 18;
-      ctx.fillStyle = '#16253d';
-      ctx.fillRect(sensorX, fanCy - 36, 12, 72);
-      ctx.strokeStyle = '#334155';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(sensorX, fanCy - 36, 12, 72);
-      for (let s = 0; s < 5; s++) {
-        ctx.fillStyle = s === 0 ? '#22c55e' : s === 1 && chamberTemp > 26.5 ? '#f59e0b' : '#38bdf8';
-        ctx.fillRect(sensorX + 3, fanCy - 28 + s * 13, 6, 4);
-      }
-      if (levelIndex === 2) {
-        ctx.save();
-        ctx.textAlign = 'right';
-        ctx.font = '700 10px "JetBrains Mono", monospace';
-        ctx.fillStyle = chamberTemp > 27 ? '#fbbf24' : '#7dd3fc';
-        ctx.fillText(`${chamberTemp.toFixed(1)}°C`, sensorX - 4, fanCy - 18);
-        ctx.fillStyle = '#86efac';
-        ctx.fillText(`O₂ ${o2Produced.toFixed(1)}L`, sensorX - 4, fanCy + 2);
-        ctx.restore();
-      }
-
-      // ---- 6. Stagnant Boundary-Layer CO2 Halo (behind & around plant leaves) ----
-      if (boundaryLayer > 0.16 && nodes.length > 1) {
-        ctx.save();
-        const blAlpha = clamp((boundaryLayer - 0.14) * 0.42, 0, 0.34);
-        ctx.fillStyle = `rgba(148, 163, 184, ${blAlpha.toFixed(3)})`;
-        ctx.beginPath();
-        for (let i = 1; i < nodes.length; i += 2) {
-          const sp = plantPosToScreen(cab, nodes[i].xNorm, nodes[i].yNorm);
-          const rHalo = 18 + boundaryLayer * 24 + Math.sin(elapsed * 2 + i) * 2.5;
-          ctx.moveTo(sp.x + rHalo, sp.y);
-          ctx.arc(sp.x, sp.y, rHalo, 0, Math.PI * 2);
-        }
-        ctx.fill();
-        if (boundaryLayer > 0.45) {
-          const mid = nodes[Math.floor(nodes.length * 0.65)];
-          const mp = plantPosToScreen(cab, mid.xNorm, mid.yNorm);
-          ctx.font = '700 11px "Noto Sans SC", sans-serif';
-          ctx.fillStyle = 'rgba(226, 232, 240, 0.9)';
-          ctx.fillText('静止 CO₂ 边界层', mp.x + 24, mp.y - 4);
-        }
-        ctx.restore();
-      }
-
-      // ---- 7. Procedurally Animated Growing Plant ----
-      drawGrowingPlant(cab);
-
-      // ---- 8. Porous Ceramic Capillary Root Tray & Root Filaments ----
-      drawCapillaryRootTray(cab);
-
-      // ---- 9. Top Movable LED Rail & Lamp Gantry ----
-      ctx.fillStyle = '#334155';
-      ctx.fillRect(cab.innerX + 12, cab.railY - 3, cab.innerW - 24, 6);
-      ctx.fillStyle = '#64748b';
-      ctx.fillRect(cab.innerX + 12, cab.railY - 1, cab.innerW - 24, 2);
-
-      // Lamp carriage body with anodized titanium & gold MLI accent trim
-      ctx.save();
-      ctx.fillStyle = draggingLamp || hoverLamp ? '#334155' : '#1e293b';
-      ctx.strokeStyle = draggingLamp || hoverLamp ? '#7dd3fc' : '#64748b';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.roundRect(lampX - lampW * 0.5, cab.railY - 6, lampW, 24, 6);
-      ctx.fill();
-      ctx.stroke();
-
-      const lampMli = getMLIPattern(ctx);
-      if (lampMli) {
-        ctx.fillStyle = lampMli;
-        ctx.fillRect(lampX - lampW * 0.46, cab.railY - 4, 14, 5);
-        ctx.fillRect(lampX + lampW * 0.46 - 14, cab.railY - 4, 14, 5);
-      }
-
-      // Individual Blue (450nm) & Red (660nm) LED emitter beads (crisp dots, zero additive halos)
-      const diodeCount = 9;
-      for (let d = 0; d < diodeCount; d++) {
-        const t = d / (diodeCount - 1);
-        const dx = lampX - lampW * 0.38 + t * lampW * 0.76;
-        const isRed = (d % 2 === 0 && redRatio >= 0.2) || redRatio > 0.72;
-        const isBlue = !isRed || redRatio < 0.25;
-        const lum = isRed ? clamp(0.25 + redRatio * 0.9, 0.2, 1) : clamp(0.25 + (1 - redRatio) * 0.9, 0.2, 1);
-        const diodeRgb =
-          isBlue && !isRed ? '59, 130, 246' : isRed && !isBlue ? '244, 63, 94' : specRgb;
-        ctx.fillStyle = `rgba(${diodeRgb}, ${lum})`;
-        ctx.beginPath();
-        ctx.arc(dx, cab.railY + 13, 3.6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-        ctx.beginPath();
-        ctx.arc(dx, cab.railY + 13, 1.4, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // Grip handle marker on lamp
-      ctx.fillStyle = '#94a3b8';
-      ctx.fillRect(lampX - 10, cab.railY - 2, 20, 3);
-      ctx.restore();
-
-      // ---- 10. Floating Surface-Tension Water Globules (flat aqua body + crisp specular highlight, zero gradients) ----
-      for (const g of globules) {
-        const p = plantPosToScreen(cab, g.xNorm, g.yNorm);
-        const isHov = g.id === hoverGlobuleId;
-        ctx.save();
-        ctx.translate(p.x, p.y);
-
-        // Organic surface-tension wobble contour
-        ctx.beginPath();
-        const pts = 18;
-        for (let i = 0; i <= pts; i++) {
-          const ang = (i / pts) * Math.PI * 2;
-          const wob =
-            1 +
-            0.09 * Math.sin(ang * 2 + g.phase) +
-            0.05 * Math.cos(ang * 3 - g.phase * 1.4);
-          const rr = g.radius * wob;
-          const px = Math.cos(ang) * rr;
-          const py = Math.sin(ang) * rr;
-          if (i === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        }
-        ctx.closePath();
-
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.56)';
-        ctx.fill();
-
-        ctx.strokeStyle = isHov ? '#fde047' : 'rgba(224, 242, 254, 0.92)';
-        ctx.lineWidth = isHov ? 2.4 : 1.5;
-        ctx.stroke();
-
-        // Crisp 3D specular highlight crescent
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
-        ctx.beginPath();
-        ctx.ellipse(-g.radius * 0.34, -g.radius * 0.32, g.radius * 0.28, g.radius * 0.14, -0.62, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Secondary rim bounce dot
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
-        ctx.beginPath();
-        ctx.arc(-g.radius * 0.1, -g.radius * 0.52, Math.max(1.2, g.radius * 0.08), 0, Math.PI * 2);
-        ctx.fill();
-
-        // Prompt badge for clicking
-        ctx.font = '700 10px "Noto Sans SC", sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = isHov ? '#fde047' : '#bae6fd';
-        ctx.fillText('点吸回收', 0, g.radius + 13);
-        ctx.restore();
-      }
-
-      // Particles inside chamber
-      particles.draw(ctx);
-
-      // ---- 11. Physics Overlay (V) ----
-      if (physicsOverlay) {
-        drawPhysicsOverlay(cab, lampX, fanCx, fanCy);
-      }
-
-      ctx.restore();
-
-      // Crisp growth chamber viewport frame (no linear glass gradient/glassViewport helper)
-      ctx.strokeStyle = 'rgba(125, 211, 252, 0.35)';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.roundRect(cab.innerX, cab.innerY, cab.innerW, cab.innerH, 8);
-      ctx.stroke();
-
-      ctx.restore();
-    }
-
-    function drawGrowingPlant(cab: CabinetRect): void {
-      if (nodes.length < 2) return;
-      const healthT = clamp(vitality / 100, 0, 1);
-      const stemR = Math.round(lerp(180, 52, healthT));
-      const stemG = Math.round(lerp(155, 211, healthT));
-      const stemB = Math.round(lerp(48, 102, healthT));
-      const leafColor = `rgb(${stemR}, ${stemG}, ${stemB})`;
-      const leafDark = `rgb(${Math.round(stemR * 0.68)}, ${Math.round(stemG * 0.72)}, ${Math.round(stemB * 0.72)})`;
-
-      const pts = nodes.map((n, idx) => {
-        const p = plantPosToScreen(cab, n.xNorm, n.yNorm);
-        const sway = Math.sin(elapsed * (fanOn ? 5.2 : 1.7) + idx * 0.45) * (fanOn ? 4.2 : 1.5) * (idx / nodes.length);
-        return { x: p.x + sway, y: p.y, node: n };
-      });
-
-      ctx.save();
-      // Main flexible stem
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      for (let i = 1; i < pts.length; i++) {
-        const p0 = pts[i - 1];
-        const p1 = pts[i];
-        const thickness = lerp(5.5, 2.2, i / pts.length);
-        ctx.strokeStyle = leafDark;
-        ctx.lineWidth = thickness + 1.5;
-        ctx.beginPath();
-        ctx.moveTo(p0.x, p0.y);
-        ctx.lineTo(p1.x, p1.y);
-        ctx.stroke();
-
-        ctx.strokeStyle = leafColor;
-        ctx.lineWidth = thickness;
-        ctx.beginPath();
-        ctx.moveTo(p0.x, p0.y);
-        ctx.lineTo(p1.x, p1.y);
-        ctx.stroke();
-      }
-
-      // Rosette / basal leaves at root crown
-      const base = pts[0];
-      const rosetteCount = levelIndex === 0 ? 4 : 6;
-      for (let r = 0; r < rosetteCount; r++) {
-        const side = r % 2 === 0 ? -1 : 1;
-        const spread = 14 + Math.min(20, growth * 28) + (r >> 1) * 5;
-        const ang = side * (0.45 + (r >> 1) * 0.32);
-        ctx.save();
-        ctx.translate(base.x, base.y - 3);
-        ctx.rotate(ang + Math.sin(elapsed * 2 + r) * 0.04);
-        ctx.fillStyle = leafColor;
-        ctx.beginPath();
-        ctx.ellipse(side * spread * 0.55, -2, spread * 0.55, levelIndex === 0 ? 6.5 : 3.8, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-
-      // Side leaves along stem nodes with glowing subsurface scattering highlights
-      for (let i = 1; i < pts.length; i++) {
-        const p = pts[i];
-        const side = i % 2 === 0 ? 1 : -1;
-        const maturity = clamp((growth - p.node.growthAt) * 3.5 + 0.35, 0.2, 1);
-        const leafLen = (levelIndex === 0 ? 18 : 30) * maturity;
-        const leafWid = (levelIndex === 0 ? 7.5 : 4.6) * maturity;
-        const droop = (1 - healthT) * 0.35;
-        const windTilt = fanOn ? 0.22 : 0;
-
-        ctx.save();
-        ctx.translate(p.x, p.y);
-        ctx.rotate(side * (-0.42 + droop) + windTilt);
-
-        // Flat sunlit leaf blade fill (no per-leaf gradient)
-        ctx.fillStyle = leafColor;
-        ctx.strokeStyle = leafDark;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.quadraticCurveTo(side * leafLen * 0.55, -leafWid, side * leafLen, 0);
-        ctx.quadraticCurveTo(side * leafLen * 0.55, leafWid * 0.9, 0, 0);
-        ctx.fill();
-        ctx.stroke();
-
-        // Leaf veins
-        ctx.strokeStyle = `rgba(187, 247, 208, ${(0.38 + photosynRate * 0.42).toFixed(2)})`;
-        ctx.lineWidth = 0.9;
-        ctx.beginPath();
-        ctx.moveTo(side * 2, 0);
-        ctx.quadraticCurveTo(side * leafLen * 0.5, -leafWid * 0.18, side * leafLen * 0.88, 0);
-        ctx.moveTo(side * leafLen * 0.32, 0);
-        ctx.lineTo(side * leafLen * 0.5, -leafWid * 0.48);
-        ctx.moveTo(side * leafLen * 0.56, 0);
-        ctx.lineTo(side * leafLen * 0.72, leafWid * 0.44);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      const tip = pts[pts.length - 1];
-      if (levelIndex === 0) {
-        // Arabidopsis: tiny emerald bud -> 4-petal crisp white blossoms
-        if (growth > 0.62) {
-          const bloomT = clamp((growth - 0.62) / 0.3, 0, 1);
-          const flowerOffsets = [
-            [0, -4],
-            [-11, 5],
-            [11, 6],
-          ];
-          for (let f = 0; f < flowerOffsets.length; f++) {
-            if (f > 0 && growth < 0.76) continue;
-            const fx = tip.x + flowerOffsets[f][0];
-            const fy = tip.y + flowerOffsets[f][1];
-            const petalR = (4 + 3.5 * bloomT) * (f === 0 ? 1.15 : 0.85);
-            ctx.save();
-            ctx.translate(fx, fy);
-            ctx.fillStyle = '#f8fafc';
-            for (let pe = 0; pe < 4; pe++) {
-              ctx.rotate(Math.PI * 0.5);
-              ctx.beginPath();
-              ctx.ellipse(petalR * 0.72, 0, petalR * 0.65, petalR * 0.42, 0, 0, Math.PI * 2);
-              ctx.fill();
-            }
-            ctx.fillStyle = '#fde047';
-            ctx.beginPath();
-            ctx.arc(0, 0, petalR * 0.36, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.restore();
-          }
-        } else {
-          ctx.fillStyle = '#86efac';
-          ctx.beginPath();
-          ctx.arc(tip.x, tip.y - 2, 4.5, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      } else {
-        // Wheat / Rice: lush golden ripening spike ears once stage >= 3 (growth > 0.52)
-        if (growth > 0.52) {
-          const earT = clamp((growth - 0.52) / 0.46, 0, 1);
-          const ripeR = Math.round(lerp(134, 250, earT));
-          const ripeG = Math.round(lerp(239, 204, earT));
-          const ripeB = Math.round(lerp(128, 36, earT));
-          const grainCol = `rgb(${ripeR}, ${ripeG}, ${ripeB})`;
-          const grainCount = Math.floor(4 + earT * 7);
-          const earAngles = levelIndex === 2 ? [-0.24, 0, 0.24] : [-0.14, 0.14];
-
-          for (const ea of earAngles) {
-            ctx.save();
-            ctx.translate(tip.x, tip.y + 4);
-            ctx.rotate(ea + (fanOn ? 0.14 : 0));
-            for (let g = 0; g < grainCount; g++) {
-              const gy = -g * 5.2;
-              const side = g % 2 === 0 ? -1 : 1;
-              ctx.fillStyle = grainCol;
-              ctx.strokeStyle = 'rgba(120, 72, 14, 0.55)';
-              ctx.lineWidth = 0.8;
-              ctx.beginPath();
-              ctx.ellipse(side * 3.4, gy, 3.8, 2.3, side * 0.45, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.stroke();
-
-              // Delicate wheat awns
-              ctx.strokeStyle = `rgba(${ripeR}, ${ripeG}, ${ripeB}, 0.55)`;
-              ctx.beginPath();
-              ctx.moveTo(side * 5, gy - 1);
-              ctx.lineTo(side * 8.5, gy - 10);
-              ctx.stroke();
-            }
-            ctx.restore();
-          }
-        } else {
-          ctx.fillStyle = '#86efac';
-          ctx.beginPath();
-          ctx.ellipse(tip.x, tip.y - 4, 3.5, 6.5, 0, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-
-      ctx.restore();
-    }
-
-    function drawCapillaryRootTray(cab: CabinetRect): void {
-      const mNorm = clamp(moisture / 100, 0, 1);
-      // Ceramic porous substrate color shifts from dry sandy terracotta -> rich moist umber -> cyan oversaturated
-      const rSub = Math.round(lerp(138, 56, mNorm));
-      const gSub = Math.round(lerp(98, 48, mNorm));
-      const bSub = Math.round(lerp(66, 54, mNorm));
-
-      ctx.save();
-      ctx.fillStyle = `rgb(${rSub}, ${gSub}, ${bSub})`;
-      ctx.fillRect(cab.innerX, cab.trayY, cab.innerW, cab.trayH);
-
-      // Oversaturation cyan capillary sheen
-      if (moisture > 65) {
-        const wetAlpha = clamp((moisture - 65) / 40, 0, 0.45);
-        ctx.fillStyle = `rgba(56, 189, 248, ${wetAlpha})`;
-        ctx.fillRect(cab.innerX, cab.trayY, cab.innerW, cab.trayH);
-      }
-
-      // Porous ceramic granules texture
-      ctx.fillStyle = 'rgba(255, 245, 230, 0.12)';
-      for (let i = 0; i < 42; i++) {
-        const px = cab.innerX + ((i * 53 + 17) % Math.max(10, Math.floor(cab.innerW - 12)));
-        const py = cab.trayY + 8 + ((i * 29) % Math.max(8, Math.floor(cab.trayH - 14)));
-        ctx.beginPath();
-        ctx.arc(px, py, 2.1 + (i % 3) * 0.7, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // Branching microgravity root filaments glowing softly inside cutaway
-      const rootCx = cab.innerX + cab.innerW * 0.5;
-      const rootReach = 24 + growth * Math.min(130, cab.innerW * 0.24);
-      ctx.strokeStyle =
-        moisture > 82
-          ? 'rgba(248, 113, 113, 0.75)'
-          : moisture < 30
-            ? 'rgba(251, 191, 36, 0.75)'
-            : 'rgba(226, 248, 226, 0.78)';
-      ctx.lineWidth = 1.6;
-      for (let b = -3; b <= 3; b++) {
-        const spread = (b / 3) * rootReach;
-        const depth = cab.trayH * (0.45 + (1 - Math.abs(b) / 4) * 0.36);
-        ctx.beginPath();
-        ctx.moveTo(rootCx, cab.trayY + 3);
-        ctx.quadraticCurveTo(
-          rootCx + spread * 0.45,
-          cab.trayY + depth * 0.55,
-          rootCx + spread,
-          cab.trayY + depth
-        );
-        ctx.stroke();
-      }
-
-      // Capillary drip emitter nozzle highlight on pulse
-      if (dripPulseAnim > 0) {
-        ctx.fillStyle = `rgba(56, 189, 248, ${(0.34 * dripPulseAnim).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(rootCx, cab.trayY + 12, 22 * dripPulseAnim, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // Top rim divider of tray
-      ctx.strokeStyle = '#94a3b8';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(cab.innerX, cab.trayY);
-      ctx.lineTo(cab.innerX + cab.innerW, cab.trayY);
-      ctx.stroke();
-
-      ctx.font = '600 10px "JetBrains Mono", monospace';
-      ctx.fillStyle = 'rgba(226, 232, 240, 0.8)';
-      ctx.fillText('多孔陶粒毛细基质 CAPILLARY MATRIX', cab.innerX + 10, cab.trayY + cab.trayH - 8);
-      ctx.restore();
-    }
-
-    function drawPhysicsOverlay(
-      cab: CabinetRect,
-      lampX: number,
-      fanCx: number,
-      fanCy: number
-    ): void {
-      ctx.save();
-
-      // 1. Wavelength Spectrum Mix Readout beside LED lamp
-      const bluePct = Math.round((1 - redRatio) * 100);
-      const redPct = Math.round(redRatio * 100);
-      const boxW = 148;
-      const boxX = clamp(lampX + 74, cab.innerX + 10, cab.innerX + cab.innerW - boxW - 10);
-      const boxY = cab.railY + 24;
-      ctx.fillStyle = 'rgba(6, 15, 32, 0.86)';
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.roundRect(boxX, boxY, boxW, 38, 6);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.font = '700 10px "JetBrains Mono", monospace';
-      ctx.fillStyle = '#93c5fd';
-      ctx.fillText(`450nm ${bluePct}%`, boxX + 8, boxY + 14);
-      ctx.fillStyle = '#fca5a5';
-      ctx.textAlign = 'right';
-      ctx.fillText(`660nm ${redPct}%`, boxX + boxW - 8, boxY + 14);
-      ctx.textAlign = 'left';
-
-      // Mini dual wavelength spectrum bar
-      const barX = boxX + 8;
-      const barY = boxY + 22;
-      const barW = boxW - 16;
-      ctx.fillStyle = '#3b82f6';
-      ctx.fillRect(barX, barY, barW * (1 - redRatio), 7);
-      ctx.fillStyle = '#ef4444';
-      ctx.fillRect(barX + barW * (1 - redRatio), barY, barW * redRatio, 7);
-
-      // 2. Phototropic Growth Vector Arrow from stem apex toward LED Lamp
-      if (nodes.length > 0) {
-        const tip = nodes[nodes.length - 1];
-        const tp = plantPosToScreen(cab, tip.xNorm, tip.yNorm);
-        const dx = lampX - tp.x;
-        const dy = cab.railY + 18 - tp.y;
-        const d = Math.hypot(dx, dy) || 1;
-        const vecLen = Math.min(72, d * 0.55);
-        drawVectorArrow(
-          ctx,
-          tp.x,
-          tp.y,
-          tp.x + (dx / d) * vecLen,
-          tp.y + (dy / d) * vecLen,
-          '#fde047',
-          '向光生长矢量 F_photo',
-          2.2
-        );
-      }
-
-      // 3. Airflow / Boundary-Layer Convection Arrows
-      if (fanOn) {
-        drawVectorArrow(
-          ctx,
-          fanCx + 28,
-          fanCy - 18,
-          fanCx + 115,
-          fanCy - 24,
-          '#38bdf8',
-          '强制对流破除气膜',
-          2
-        );
-        drawVectorArrow(
-          ctx,
-          fanCx + 28,
-          fanCy + 16,
-          fanCx + 105,
-          fanCy + 20,
-          '#38bdf8',
-          undefined,
-          2
-        );
-      } else if (boundaryLayer > 0.25) {
-        ctx.font = '700 10.5px "JetBrains Mono", monospace';
-        ctx.fillStyle = '#fbbf24';
-        ctx.fillText(
-          `无浮力对流 δ_CO2 = ${Math.round(boundaryLayer * 100)}%`,
-          fanCx + 28,
-          fanCy + 4
-        );
-      }
-
-      // 4. Capillary Saturation Gauge overlaid on Root Zone
-      const gaugeW = Math.min(200, cab.innerW * 0.36);
-      const gaugeX = cab.innerX + cab.innerW - gaugeW - 12;
-      const gaugeY = cab.trayY + 10;
-      ctx.fillStyle = 'rgba(6, 15, 32, 0.85)';
-      ctx.fillRect(gaugeX, gaugeY, gaugeW, 14);
-      // Optimal green window 45..75%
-      ctx.fillStyle = 'rgba(34, 197, 94, 0.32)';
-      ctx.fillRect(gaugeX + gaugeW * 0.45, gaugeY, gaugeW * 0.3, 14);
-      // Current fill marker
-      const markerX = gaugeX + gaugeW * clamp(moisture / 100, 0, 1);
-      ctx.fillStyle = moisture >= 45 && moisture <= 75 ? '#4ade80' : '#f59e0b';
-      ctx.fillRect(markerX - 2, gaugeY - 2, 4, 18);
-      ctx.strokeStyle = 'rgba(148, 197, 255, 0.5)';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(gaugeX, gaugeY, gaugeW, 14);
-      ctx.font = '700 9.5px "JetBrains Mono", monospace';
-      ctx.fillStyle = '#e2e8f0';
-      ctx.fillText(`毛细饱和度 ${Math.round(moisture)}% [绿区45-75%]`, gaugeX, gaugeY + 26);
-
-      // 5. Surface tension vector annotation on first floating globule
-      if (globules.length > 0) {
-        const g = globules[0];
-        const gp = plantPosToScreen(cab, g.xNorm, g.yNorm);
-        drawVectorArrow(ctx, gp.x + g.radius + 18, gp.y - 16, gp.x + g.radius * 0.4, gp.y - 4, '#7dd3fc', '表面张力 γ', 1.6);
-      }
-
-      ctx.restore();
-    }
-
-    // ---- Pointer & Keyboard Input ----
-    function getCanvasPoint(ev: PointerEvent): { x: number; y: number } {
-      const rect = canvas.getBoundingClientRect();
-      return { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
-    }
-
-    const onPointerDown = (ev: PointerEvent) => {
-      if (paused || finished) return;
-      const pt = getCanvasPoint(ev);
-      const { width, height } = hi.getSize();
-      const cab = getCabinetRect(width, height);
-
-      // 1. Check click on any floating water globule first!
-      for (const g of globules) {
-        const gp = plantPosToScreen(cab, g.xNorm, g.yNorm);
-        if (dist(pt.x, pt.y, gp.x, gp.y) <= g.radius + 20) {
-          captureGlobule(g, cab);
-          syncDeckInputs();
-          return;
-        }
-      }
-
-      // 2. Check click on fan to toggle directly on canvas
-      const fanCx = cab.innerX + 26;
-      const fanCy = lerp(cab.railY + 46, cab.trayY - 26, 0.52);
-      if (dist(pt.x, pt.y, fanCx, fanCy) <= 28) {
-        toggleFan();
-        return;
-      }
-
-      // 3. Check drag on lamp or top rail area
-      if (
-        pt.x >= cab.innerX &&
-        pt.x <= cab.innerX + cab.innerW &&
-        pt.y >= cab.railY - 26 &&
-        pt.y <= cab.railY + 48
-      ) {
-        draggingLamp = true;
-        lampXNorm = clamp((pt.x - cab.innerX) / cab.innerW, 0.14, 0.86);
-        syncDeckInputs();
-        canvas.setPointerCapture?.(ev.pointerId);
-      }
-    };
-
-    const onPointerMove = (ev: PointerEvent) => {
-      const pt = getCanvasPoint(ev);
-      const { width, height } = hi.getSize();
-      const cab = getCabinetRect(width, height);
-
-      if (draggingLamp && !paused && !finished) {
-        lampXNorm = clamp((pt.x - cab.innerX) / cab.innerW, 0.14, 0.86);
-        syncDeckInputs();
-        canvas.style.cursor = 'grabbing';
-        return;
-      }
-
-      hoverGlobuleId = null;
-      for (const g of globules) {
-        const gp = plantPosToScreen(cab, g.xNorm, g.yNorm);
-        if (dist(pt.x, pt.y, gp.x, gp.y) <= g.radius + 18) {
-          hoverGlobuleId = g.id;
-          break;
-        }
-      }
-
-      const lampX = cab.innerX + lampXNorm * cab.innerW;
-      hoverLamp =
-        Math.abs(pt.x - lampX) <= 78 && pt.y >= cab.railY - 20 && pt.y <= cab.railY + 36;
-
-      const fanCx = cab.innerX + 26;
-      const fanCy = lerp(cab.railY + 46, cab.trayY - 26, 0.52);
-      const hoverFan = dist(pt.x, pt.y, fanCx, fanCy) <= 26;
-
-      canvas.style.cursor = hoverGlobuleId !== null || hoverFan ? 'pointer' : hoverLamp ? 'grab' : 'default';
-    };
-
-    const onPointerUp = (ev: PointerEvent) => {
-      if (draggingLamp) {
-        draggingLamp = false;
-        canvas.releasePointerCapture?.(ev.pointerId);
-        canvas.style.cursor = 'default';
-      }
-    };
-
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (paused || finished) return;
-      const k = ev.key.toLowerCase();
-      // Never intercept global shell keys
-      if (/^[1-8]$/.test(ev.key) || ['tab', 'escape', 'v', 'r', 'm', 'f', '?'].includes(k)) {
-        return;
-      }
-      const isInputFocused = (ev.target as HTMLElement | null)?.tagName === 'INPUT';
-      if (ev.code === 'Space') {
-        ev.preventDefault();
-        if (!ev.repeat) triggerCapillaryDrip();
-        return;
-      }
-      if (k === 'e' && !ev.repeat) {
-        ev.preventDefault();
-        toggleFan();
-        return;
-      }
-      if (isInputFocused && k.startsWith('arrow')) return;
-      if (['a', 'd', 'q', 'c', 'arrowleft', 'arrowright'].includes(k)) {
-        keysHeld.add(k);
-      }
-    };
-
-    const onKeyUp = (ev: KeyboardEvent) => {
-      keysHeld.delete(ev.key.toLowerCase());
-    };
-
-    canvas.addEventListener('pointerdown', onPointerDown);
-    canvas.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-
-    function frame(now: number): void {
-      if (destroyed) return;
-      const dt = clamp((now - lastTs) / 1000, 0, 0.05);
-      lastTs = now;
-      updateSimulation(dt);
-      drawScene();
-      rafId = requestAnimationFrame(frame);
-    }
-
-    initLevel(levelIndex);
-    lastTs = performance.now();
-    rafId = requestAnimationFrame(frame);
-
-    return {
-      destroy(): void {
-        destroyed = true;
-        cancelAnimationFrame(rafId);
-        canvas.removeEventListener('pointerdown', onPointerDown);
-        canvas.removeEventListener('pointermove', onPointerMove);
-        window.removeEventListener('pointerup', onPointerUp);
-        window.removeEventListener('keydown', onKeyDown);
-        window.removeEventListener('keyup', onKeyUp);
-        host.hud.clearTactileDeck();
-        hi.destroy();
-      },
-      setLevel(idx: number): void {
-        initLevel(idx);
-      },
-      restart(): void {
-        initLevel(levelIndex);
-      },
-      setPaused(p: boolean): void {
-        paused = p;
-        if (p) {
-          keysHeld.clear();
-          draggingLamp = false;
-        }
-      },
-      setPhysicsOverlay(enabled: boolean): void {
-        physicsOverlay = enabled;
-      },
-    };
+    return new EarthObservationGame(canvasHost, host);
   },
 };

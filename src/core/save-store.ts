@@ -1,3 +1,4 @@
+import { CODEX_ENTRIES } from './codex-data';
 import type { GameId } from './game-interface';
 import type { PerfPreference } from './perf-profile';
 
@@ -40,7 +41,7 @@ function createDefaultState(): SaveState {
   return {
     version: 1,
     games,
-    unlockedCodex: ['docking-inertia', 'solar-eclipse', 'eclss-electrolysis', 'zerog-water-lens'],
+    unlockedCodex: ['docking-inertia', 'solar-eclipse', 'gnss-trilateration', 'lasercom-bandwidth'],
     muted: false,
     perfMode: 'auto',
   };
@@ -82,7 +83,9 @@ export class SaveStore {
         }
       }
       if (Array.isArray(parsed.unlockedCodex)) {
-        merged.unlockedCodex = Array.from(new Set([...fallback.unlockedCodex, ...parsed.unlockedCodex]));
+        const validIds = new Set(CODEX_ENTRIES.map((c) => c.id));
+        const filtered = parsed.unlockedCodex.filter((id) => validIds.has(id));
+        merged.unlockedCodex = Array.from(new Set([...fallback.unlockedCodex, ...filtered]));
       }
       merged.muted = Boolean(parsed.muted);
       if (parsed.perfMode === 'auto' || parsed.perfMode === 'high' || parsed.perfMode === 'low') {

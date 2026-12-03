@@ -104,7 +104,6 @@ export class GameHudShell implements HudController {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `hud-level-btn${idx === 0 ? ' is-active' : ''}`;
-      btn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
       btn.title = `L${idx + 1} ${lvl.name}：${lvl.subtitle}`;
       btn.innerHTML = `<span>L${idx + 1} ${shortRank[idx] ?? ''}</span><span class="hud-level-stars"></span>`;
       btn.addEventListener('click', () => {
@@ -144,7 +143,6 @@ export class GameHudShell implements HudController {
     this.physicsBtn = document.createElement('button');
     this.physicsBtn.type = 'button';
     this.physicsBtn.className = 'hud-btn is-toggled';
-    this.physicsBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
     this.physicsBtn.title = '切换物理矢量与科学原理叠加显示 (V)';
     this.physicsBtn.innerHTML = `<span class="ui-svg-icon">${UI_ICONS.physics}</span><span>原理剖视</span><span class="mono-num" style="opacity:.7">V</span>`;
     this.physicsBtn.addEventListener('click', () => {
@@ -157,7 +155,6 @@ export class GameHudShell implements HudController {
     const restartBtn = document.createElement('button');
     restartBtn.type = 'button';
     restartBtn.className = 'hud-btn';
-    restartBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
     restartBtn.title = '重新开始当前关卡 (R)';
     restartBtn.innerHTML = `<span class="ui-svg-icon">${UI_ICONS.restart}</span><span>重开</span><span class="mono-num" style="opacity:.7">R</span>`;
     restartBtn.addEventListener('click', () => {
@@ -169,7 +166,6 @@ export class GameHudShell implements HudController {
     const helpBtn = document.createElement('button');
     helpBtn.type = 'button';
     helpBtn.className = 'hud-btn';
-    helpBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
     helpBtn.title = '查看任务简报与操作说明 (?)';
     helpBtn.innerHTML = `<span class="ui-svg-icon">${UI_ICONS.briefing}</span><span>简报</span>`;
     helpBtn.addEventListener('click', () => {
@@ -407,7 +403,6 @@ export function buildBriefingModal(
   const startBtn = document.createElement('button');
   startBtn.type = 'button';
   startBtn.className = 'btn-primary';
-  startBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
   startBtn.innerHTML = `<span>进入舱段执行任务</span><span class="ui-svg-icon">${UI_ICONS.arrowRight}</span>`;
   startBtn.addEventListener('click', () => {
     audio.playClick();
@@ -457,8 +452,8 @@ export function buildResultModal(
       <div class="result-grid">
         <div class="result-score-box" data-augmented-ui="tl-clip br-clip border inlay">
           <div class="result-stars-display" aria-label="${result.stars} 星评价">${starsHtml}</div>
-          <div class="mono-num" style="font-size:13px;color:var(--accent-cyan-bright)">工程评分：${result.score}</div>
-          <p style="margin:8px 0 0;color:var(--text-secondary);font-size:13px">${result.summary}</p>
+          <div class="mono-num" style="font-size:15px;color:var(--accent-cyan-bright)">工程评分：${result.score}</div>
+          <p style="margin:8px 0 0;color:var(--text-secondary);font-size:15px">${result.summary}</p>
           <div class="result-metrics-list">
             ${result.metrics
               .map(
@@ -495,7 +490,6 @@ export function buildResultModal(
   const codexBtn = document.createElement('button');
   codexBtn.type = 'button';
   codexBtn.className = 'btn-secondary';
-  codexBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
   codexBtn.innerHTML = `<span class="ui-svg-icon">${UI_ICONS.codex}</span><span>查看完整科普档案</span>`;
   codexBtn.addEventListener('click', () => {
     audio.playClick();
@@ -505,7 +499,6 @@ export function buildResultModal(
   const hubBtn = document.createElement('button');
   hubBtn.type = 'button';
   hubBtn.className = 'btn-secondary';
-  hubBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
   hubBtn.textContent = '返回全景大厅';
   hubBtn.addEventListener('click', () => {
     audio.playClick();
@@ -515,7 +508,6 @@ export function buildResultModal(
   const retryBtn = document.createElement('button');
   retryBtn.type = 'button';
   retryBtn.className = result.won ? 'btn-secondary' : 'btn-primary';
-  retryBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
   retryBtn.textContent = result.won ? '再玩一次冲击3星' : '重新挑战本关';
   retryBtn.addEventListener('click', () => {
     audio.playClick();
@@ -528,7 +520,6 @@ export function buildResultModal(
     const nextBtn = document.createElement('button');
     nextBtn.type = 'button';
     nextBtn.className = 'btn-gold';
-    nextBtn.setAttribute('data-augmented-ui', 'tl-clip br-clip border inlay');
     nextBtn.innerHTML = `<span>进入下一关 L${result.levelIndex + 2}</span><span class="ui-svg-icon">${UI_ICONS.arrowRight}</span>`;
     nextBtn.addEventListener('click', () => {
       audio.playClick();
