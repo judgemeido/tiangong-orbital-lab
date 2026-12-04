@@ -432,12 +432,16 @@ export function drawRoboticArm3D(
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate(ang > Math.PI / 2 || ang < -Math.PI / 2 ? ang + Math.PI : ang);
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
-      ctx.fillRect(-27, -6.5, 54, 12.5);
-      ctx.font = '700 8px "JetBrains Mono", monospace';
-      ctx.fillStyle = stress > 55 ? '#fde68a' : '#7dd3fc';
+      ctx.fillStyle = 'rgba(9, 11, 14, 0.88)';
+      ctx.fillRect(-38, -8, 76, 16);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+      ctx.lineWidth = 0.9;
+      ctx.strokeRect(-38, -8, 76, 16);
+      ctx.font = '700 10.5px "JetBrains Mono", "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = stress > 55 ? '#fde68a' : '#e0f2fe';
       ctx.textAlign = 'center';
-      ctx.fillText(label, 0, 2.5);
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, 0, 0.5);
       ctx.restore();
     }
   };

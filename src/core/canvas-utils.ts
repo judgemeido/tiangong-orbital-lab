@@ -3,7 +3,81 @@ import {
   drawCinematicVignette,
 } from './materials';
 import { getModelSprite } from './model-sprites';
-import { getMaxDpr, isLowPerf, subscribePerf } from './perf-profile';
+import { getCanvasDpr, isLowPerf, subscribePerf } from './perf-profile';
+
+/** Crisp cross-platform font stacks (never fall back to bitmap SimSun on offline Windows PCs) */
+export const FONT_MONO_CN =
+  '"JetBrains Mono", "Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif';
+export const FONT_UI_CN =
+  '"Saira", "Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif';
+
+const textWidthCache = new Map<string, number>();
+const MAX_TEXT_CACHE = 480;
+
+/** Cached `ctx.measureText(text).width` keyed by font + text to eliminate hot-loop layout probes */
+export function measureCachedText(
+  ctx: CanvasRenderingContext2D,
+  font: string,
+  text: string
+): number {
+  const key = `${font}|${text}`;
+  const cached = textWidthCache.get(key);
+  if (cached !== undefined) return cached;
+  const prevFont = ctx.font;
+  if (prevFont !== font) ctx.font = font;
+  const w = ctx.measureText(text).width;
+  if (prevFont !== font) ctx.font = prevFont;
+  if (textWidthCache.size >= MAX_TEXT_CACHE) {
+    textWidthCache.clear();
+  }
+  textWidthCache.set(key, w);
+  return w;
+}
+
+/** Shared HUD-safe viewport bounds tuned for 1366x768 (compact) and 1920x1080 (spacious) */
+export interface SafeViewportBounds {
+  compact: boolean;
+  inset: number;
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+  width: number;
+  height: number;
+  leftHudRight: number;
+  rightHudLeft: number;
+}
+
+export function computeSafeViewport(
+  w: number,
+  h: number,
+  options?: { deckRows?: 1 | 2; extraTop?: number; extraBottom?: number }
+): SafeViewportBounds {
+  const compact = w <= 1480 || h <= 780;
+  const inset = compact ? 14 : 24;
+  const deckRows = options?.deckRows ?? 1;
+  const top = (compact ? 162 : 196) + (options?.extraTop ?? 0);
+  const botReserve =
+    (compact ? (deckRows === 2 ? 114 : 96) : deckRows === 2 ? 132 : 114) +
+    (options?.extraBottom ?? 0);
+  const bottom = Math.max(top + 180, h - botReserve);
+  const left = compact ? 18 : 28;
+  const right = w - left;
+  const leftHudRight = inset + (compact ? 316 : 380);
+  const rightHudLeft = w - inset - (compact ? 326 : 380);
+  return {
+    compact,
+    inset,
+    top,
+    bottom,
+    left,
+    right,
+    width: Math.max(320, right - left),
+    height: Math.max(180, bottom - top),
+    leftHudRight,
+    rightHudLeft,
+  };
+}
 
 export function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -29,11 +103,14 @@ export interface HiDPICanvasHandle {
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
   getSize: () => { width: number; height: number };
+  getDpr: () => number;
+  getRect: () => DOMRect;
   destroy: () => void;
 }
 
 /**
  * Creates a crisp devicePixelRatio-aware Canvas 2D bound to a container's ResizeObserver.
+ * Reuses the size object and caches DOMRect to avoid per-frame allocations and forced reflows.
  */
 export function setupHiDPICanvas(
   container: HTMLElement,
@@ -47,30 +124,48 @@ export function setupHiDPICanvas(
   container.appendChild(canvas);
 
   const ctx = canvas.getContext('2d', { alpha: false })!;
-  let width = Math.max(320, container.clientWidth || window.innerWidth);
-  let height = Math.max(240, container.clientHeight || window.innerHeight);
+  const sizeObj = {
+    width: Math.max(320, container.clientWidth || window.innerWidth),
+    height: Math.max(240, container.clientHeight || window.innerHeight),
+  };
+  let currentDpr = 1;
+  let cachedRect: DOMRect = container.getBoundingClientRect();
 
   const resize = () => {
-    const rect = container.getBoundingClientRect();
-    width = Math.max(320, Math.floor(rect.width));
-    height = Math.max(240, Math.floor(rect.height));
-    const dpr = Math.min(window.devicePixelRatio || 1, getMaxDpr());
-    canvas.width = Math.floor(width * dpr);
-    canvas.height = Math.floor(height * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    onResize?.(width, height);
+    cachedRect = container.getBoundingClientRect();
+    sizeObj.width = Math.max(320, Math.floor(cachedRect.width));
+    sizeObj.height = Math.max(240, Math.floor(cachedRect.height));
+    currentDpr = getCanvasDpr(sizeObj.width, sizeObj.height);
+    const pw = Math.floor(sizeObj.width * currentDpr);
+    const ph = Math.floor(sizeObj.height * currentDpr);
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.width = pw;
+      canvas.height = ph;
+    }
+    ctx.setTransform(currentDpr, 0, 0, currentDpr, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'medium';
+    onResize?.(sizeObj.width, sizeObj.height);
+  };
+
+  const refreshRect = () => {
+    cachedRect = container.getBoundingClientRect();
   };
 
   resize();
   const ro = new ResizeObserver(resize);
   ro.observe(container);
+  window.addEventListener('scroll', refreshRect, { passive: true });
   const unsubPerf = subscribePerf(() => resize());
 
   return {
     canvas,
     ctx,
-    getSize: () => ({ width, height }),
+    getSize: () => sizeObj,
+    getDpr: () => currentDpr,
+    getRect: () => cachedRect,
     destroy: () => {
+      window.removeEventListener('scroll', refreshRect);
       unsubPerf();
       ro.disconnect();
       canvas.remove();
@@ -315,7 +410,8 @@ export function drawVectorArrow(
   y2: number,
   color: string,
   label?: string,
-  lineWidth = 2
+  lineWidth = 2,
+  labelFont = `700 14px ${FONT_MONO_CN}`
 ): void {
   const dx = x2 - x1;
   const dy = y2 - y1;
@@ -342,18 +438,24 @@ export function drawVectorArrow(
   ctx.fill();
 
   if (label) {
-    ctx.font = '700 12.5px "JetBrains Mono", "Noto Sans SC", monospace';
-    const tw = ctx.measureText(label).width + 6;
+    ctx.font = labelFont;
+    const tw = measureCachedText(ctx, labelFont, label);
+    const boxW = tw + 10;
+    const boxH = 19;
+    const bx = x2 + 6;
+    const by = y2 - boxH + 4;
+    ctx.fillStyle = 'rgba(9, 11, 14, 0.84)';
+    ctx.fillRect(bx, by, boxW, boxH);
     ctx.strokeStyle = color;
-    ctx.lineWidth = 1;
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.moveTo(x2 + 6, y2 + 4);
-    ctx.lineTo(x2 + 6 + tw, y2 + 4);
+    ctx.moveTo(bx, y2 + 4);
+    ctx.lineTo(bx + boxW, y2 + 4);
     ctx.stroke();
     ctx.fillStyle = color;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'bottom';
-    ctx.fillText(label, x2 + 8, y2 + 1);
+    ctx.fillText(label, bx + 5, y2 + 2);
   }
   ctx.restore();
 }
@@ -361,10 +463,62 @@ export function drawVectorArrow(
 export const FUI_SAFE_MARGIN = 24;
 export const FUI_DASH_NONE: number[] = [];
 export const FUI_DASH_FINE: number[] = [4, 6];
+export const FUI_DASH_SHORT: number[] = [4, 4];
 export const FUI_DASH_ISO_OUTER: number[] = [6, 4];
 export const FUI_DASH_ISO_INNER: number[] = [3, 3];
+export const FUI_DASH_MED: number[] = [7, 5];
+export const FUI_DASH_LONG: number[] = [7, 6];
+export const FUI_DASH_TETHER_A: number[] = [4.5, 3.5];
+export const FUI_DASH_TETHER_B: number[] = [2.5, 5.5];
 export const FUI_DASH_PULSE: number[] = [8, 16];
 export const FUI_DASH_ALERT: number[] = [5, 5];
+
+/** Draws a sharp-edged matte FUI text label with dark backing plate (zero rounded bubble, zero GC). */
+export function drawFuiTag(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  text: string,
+  color = '#FFFFFF',
+  align: CanvasTextAlign = 'left',
+  font = `700 13.5px ${FONT_MONO_CN}`,
+  bgAlpha = 0.84,
+  underlineColor?: string
+): void {
+  const prevFont = ctx.font;
+  const prevAlign = ctx.textAlign;
+  const prevBase = ctx.textBaseline;
+  ctx.font = font;
+  const tw = measureCachedText(ctx, font, text);
+  const padX = 6;
+  const boxW = tw + padX * 2;
+  const boxH = 20;
+  let bx = x;
+  if (align === 'center') bx = x - boxW * 0.5;
+  else if (align === 'right') bx = x - boxW;
+  const by = y - boxH * 0.5;
+
+  if (bgAlpha > 0) {
+    ctx.fillStyle = bgAlpha >= 0.84 ? 'rgba(9, 11, 14, 0.86)' : `rgba(9, 11, 14, ${bgAlpha})`;
+    ctx.fillRect(bx, by, boxW, boxH);
+  }
+  if (underlineColor) {
+    ctx.strokeStyle = underlineColor;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(bx, by + boxH);
+    ctx.lineTo(bx + boxW, by + boxH);
+    ctx.stroke();
+  }
+  ctx.fillStyle = color;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, bx + padX, y + 0.5);
+
+  ctx.font = prevFont;
+  ctx.textAlign = prevAlign;
+  ctx.textBaseline = prevBase;
+}
 
 /** Draws crisp 1px FUI corner locking brackets around a centered entity. */
 export function drawCornerBrackets(
@@ -420,7 +574,10 @@ export function drawRadarTickRing(
   ctx.stroke();
 }
 
-/** Draws an FUI 45-degree elbow leader callout with horizontal baseline (zero dark box). */
+/**
+ * Draws an FUI 45-degree elbow leader callout with crisp matte contrast backing strip
+ * and auto-fitted horizontal baseline. Preserves canvas textAlign & textBaseline!
+ */
 export function drawFuiLeader(
   ctx: CanvasRenderingContext2D,
   ax: number,
@@ -431,18 +588,34 @@ export function drawFuiLeader(
   lineColor: string,
   title: string,
   titleColor = '#FFFFFF',
-  font = '700 12px "JetBrains Mono", "Noto Sans SC", monospace',
+  font = `700 13.5px ${FONT_MONO_CN}`,
   subTitle?: string,
-  subColor = 'rgba(255, 255, 255, 0.5)',
-  subFont = '500 10.5px "JetBrains Mono", "Noto Sans SC", monospace'
+  subColor = 'rgba(255, 255, 255, 0.80)',
+  subFont = `600 12.5px ${FONT_MONO_CN}`
 ): void {
+  const prevAlign = ctx.textAlign;
+  const prevBase = ctx.textBaseline;
+  const prevFont = ctx.font;
+
   const ex = ax + dx;
   const ey = ay + dy;
   const flipLeft = dx < 0;
-  const endX = ex + (flipLeft ? -barLen : barLen);
+
+  const titleW = measureCachedText(ctx, font, title);
+  const subW = subTitle ? measureCachedText(ctx, subFont, subTitle) : 0;
+  const effBarLen = Math.max(barLen, Math.ceil(Math.max(titleW, subW)) + 10);
+  const endX = ex + (flipLeft ? -effBarLen : effBarLen);
+
+  // Subtle sharp-cornered matte FUI scrim so text never washes out over bright beams/hatches
+  const scrimX = flipLeft ? endX : ex;
+  ctx.fillStyle = 'rgba(9, 11, 14, 0.80)';
+  ctx.fillRect(scrimX, ey - 19, effBarLen, 18);
+  if (subTitle) {
+    ctx.fillRect(scrimX, ey + 1, effBarLen, 17);
+  }
 
   ctx.strokeStyle = lineColor;
-  ctx.lineWidth = 1;
+  ctx.lineWidth = 1.1;
   ctx.beginPath();
   ctx.moveTo(ax, ay);
   ctx.lineTo(ex, ey);
@@ -452,12 +625,12 @@ export function drawFuiLeader(
   ctx.fillStyle = lineColor;
   ctx.fillRect(ax - 1.5, ay - 1.5, 3, 3);
 
-  const tx = ex + (flipLeft ? -3 : 3);
+  const tx = ex + (flipLeft ? -4 : 4);
   ctx.fillStyle = titleColor;
   ctx.font = font;
   ctx.textAlign = flipLeft ? 'right' : 'left';
   ctx.textBaseline = 'bottom';
-  ctx.fillText(title, tx, ey - 3);
+  ctx.fillText(title, tx, ey - 2);
 
   if (subTitle) {
     ctx.fillStyle = subColor;
@@ -465,6 +638,10 @@ export function drawFuiLeader(
     ctx.textBaseline = 'top';
     ctx.fillText(subTitle, tx, ey + 3);
   }
+
+  ctx.font = prevFont;
+  ctx.textAlign = prevAlign;
+  ctx.textBaseline = prevBase;
 }
 
 /** Draws a zero-shadowBlur 3-layer additive signal beam with animated dash pulses. */

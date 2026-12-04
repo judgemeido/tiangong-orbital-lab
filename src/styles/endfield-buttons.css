@@ -41,12 +41,13 @@
 
   --font-display: var(--ef-font-ui);
   --focus-ring: var(--ef-signal);
-  --dock-height: 64px;
+  --dock-height: 60px;
 }
 
-@media (max-width: 1480px), (max-height: 800px) {
+@media (max-width: 1480px), (max-height: 820px) {
   :root {
-    --dock-height: 54px;
+    --dock-height: 50px;
+    --hud-inset: 14px;
   }
 }
 
@@ -801,6 +802,28 @@ body {
   background: linear-gradient(#ffffff, #ffffff) left / 3px 100% no-repeat;
 }
 
+/* Native <select> styled as .deck-ctrl-btn: replaced elements cannot render ::before wipe,
+   so keep solid dark background & bright white text on hover and remove right-corner mask clip */
+select.deck-ctrl-btn {
+  -webkit-mask: none;
+  mask: none;
+  padding: 0 10px;
+  background: #242830;
+  color: #f3f6fa;
+  cursor: pointer;
+}
+
+select.deck-ctrl-btn:is(:hover, :focus-visible):not(:disabled) {
+  background: #303642;
+  border-color: var(--ef-signal);
+  color: #ffffff;
+}
+
+select.deck-ctrl-btn option {
+  background: #161920;
+  color: #ffffff;
+}
+
 /* Modal Action Buttons */
 .btn-primary,
 .btn-gold,
@@ -994,9 +1017,9 @@ body {
   font-size: 21px;
 }
 
-/* Game HUD Typography */
+/* Game HUD Typography (1920x1080 spacious baseline) */
 .hud-layer {
-  grid-template-columns: minmax(295px, 385px) 1fr minmax(285px, 370px);
+  grid-template-columns: minmax(300px, 380px) minmax(0, 1fr) minmax(300px, 380px);
 }
 
 .hud-mission-row {
@@ -1006,18 +1029,20 @@ body {
 }
 
 .hud-mission-title {
-  font-size: 19px;
+  font-size: 20px;
 }
 
 .hud-mission-module {
   font-size: 14.5px;
+  color: rgba(255, 255, 255, 0.82);
   max-width: 100%;
 }
 
 .hud-objective-pill {
   font-size: 15.5px;
-  line-height: 1.45;
+  line-height: 1.44;
   padding: 7px 11px;
+  color: rgba(255, 255, 255, 0.94);
 }
 
 .hud-objective-tag {
@@ -1025,38 +1050,43 @@ body {
 }
 
 .hud-metric-head {
-  font-size: 11.5px;
-  color: rgba(255, 255, 255, 0.5);
-  font-weight: 500;
+  font-size: 13.5px;
+  color: rgba(255, 255, 255, 0.82);
+  font-weight: 600;
 }
 
 .hud-metric-status {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 12.5px;
 }
 
 .hud-metric-val {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 22px;
+  font-size: 23px;
   font-weight: 700;
   color: #ffffff;
   letter-spacing: -0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .hud-controls-chip {
-  font-size: 15px;
-  line-height: 1.42;
-  padding: 7px 13px;
+  font-size: 14.5px;
+  line-height: 1.4;
+  padding: 7px 12px;
+  color: rgba(255, 255, 255, 0.86);
 }
 
 .deck-slider-group {
-  font-size: 15.5px;
-  padding: 7px 13px;
+  font-size: 15px;
+  padding: 7px 12px;
+  color: rgba(255, 255, 255, 0.90);
 }
 
 .hud-bottom-right {
-  width: min(360px, 32vw);
+  width: min(360px, 26vw);
 }
 
 .science-toast-tag {
@@ -1064,8 +1094,8 @@ body {
 }
 
 .science-toast-text {
-  font-size: 15.5px;
-  line-height: 1.5;
+  font-size: 15px;
+  line-height: 1.48;
 }
 
 /* Modal Typography */
@@ -1080,11 +1110,11 @@ body {
 .briefing-step-num {
   font-family: var(--ef-font-ui);
   font-stretch: var(--ef-wider);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .briefing-step-card h3 {
-  font-size: 17px;
+  font-size: 17.5px;
 }
 
 .briefing-step-card p {
@@ -1099,7 +1129,7 @@ body {
 .result-science-label {
   font-family: var(--ef-font-ui);
   font-stretch: var(--ef-wider);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .result-science-title {
@@ -1107,20 +1137,20 @@ body {
 }
 
 .result-compare-block {
-  font-size: 14.5px;
-  line-height: 1.5;
+  font-size: 15px;
+  line-height: 1.52;
 }
 
 .codex-card-title {
-  font-size: 17px;
+  font-size: 17.5px;
 }
 
 .codex-card-badge {
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .codex-card-param {
-  font-size: 13.5px;
+  font-size: 14px;
 }
 
 .codex-summary {
@@ -1129,12 +1159,13 @@ body {
 }
 
 .codex-link-box {
-  font-size: 14px;
+  font-size: 14.5px;
   line-height: 1.55;
 }
 
 /* ==========================================================================
    4. Responsive Compact Laptop Breakpoint (1366x768 / 1280x720)
+   Balanced for generous playfield + crisp >=13px readable typography
    ========================================================================== */
 
 @media (max-width: 1680px) {
@@ -1149,70 +1180,84 @@ body {
   }
   .dock-pill {
     padding: 0 calc(5px + var(--btn-cut)) 0 6px;
-    font-size: 13px;
+    font-size: 13.5px;
   }
   .dock-stat-chip {
     padding: 0 8px;
-    font-size: 13px;
+    font-size: 13.5px;
   }
   .dock-icon-btn {
     padding: 0 calc(7px + var(--btn-cut)) 0 8px;
-    font-size: 13px;
+    font-size: 13.5px;
   }
 }
 
-@media (max-width: 1480px), (max-height: 800px) {
+@media (max-width: 1480px), (max-height: 820px) {
+  .quick-dock {
+    gap: 4px;
+    padding-left: max(8px, var(--safe-left));
+    padding-right: max(8px, var(--safe-right));
+  }
   .dock-brand {
-    height: 38px;
-    padding: 0 calc(11px + var(--btn-cut)) 0 8px;
+    height: 36px;
+    padding: 0 calc(8px + var(--btn-cut)) 0 7px;
+    gap: 6px;
   }
   .dock-brand-emblem {
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
   }
   .dock-brand-title {
     font-size: 14.5px;
   }
 
   .dock-pill {
-    height: 35px;
-    padding: 0 calc(8px + var(--btn-cut)) 0 8px;
+    --btn-cut: 5px;
+    height: 34px;
+    padding: 0 calc(6px + var(--btn-cut)) 0 6px;
+    gap: 3px;
     font-size: 13px;
   }
   .dock-pill-num {
-    font-size: 11.5px;
+    font-size: 12px;
   }
   .dock-pill-stars {
-    font-size: 11px;
+    font-size: 11.5px;
   }
 
   .dock-stat-chip,
   .dock-icon-btn {
-    height: 35px;
-    min-width: 35px;
+    --btn-cut: 5px;
+    height: 34px;
+    min-width: 34px;
     font-size: 13px;
   }
+  .dock-stat-chip {
+    padding: 0 7px;
+  }
   .dock-icon-btn {
-    padding: 0 calc(8px + var(--btn-cut)) 0 9px;
+    padding: 0 calc(6px + var(--btn-cut)) 0 7px;
   }
 
   .hub-hero-badge {
     max-width: 490px;
+    padding: 9px 14px;
   }
   .hub-hero-eyebrow {
-    font-size: 11.5px;
+    font-size: 12px;
   }
   .hub-hero-title {
     font-size: 20px;
   }
   .hub-hero-desc {
-    font-size: 13px;
+    font-size: 13.5px;
+    line-height: 1.4;
   }
   .hub-tele-label {
-    font-size: 12px;
+    font-size: 12.5px;
   }
   .hub-tele-value {
-    font-size: 18px;
+    font-size: 18.5px;
   }
 
   .hub-pin {
@@ -1223,96 +1268,126 @@ body {
     height: 22px;
   }
   .hub-pin-title {
-    font-size: 13.5px;
+    font-size: 14px;
   }
   .hub-pin-stars {
-    font-size: 11.5px;
+    font-size: 12px;
   }
 
   .hub-card {
-    padding: 8px calc(11px + var(--btn-cut)) 8px 11px;
+    padding: 7px calc(10px + var(--btn-cut)) 7px 11px;
     gap: 3px;
   }
   .hub-card-code {
-    font-size: 11.5px;
+    font-size: 12px;
   }
   .hub-card-genre {
-    font-size: 11px;
-  }
-  .hub-card-name {
-    font-size: 15px;
-  }
-  .hub-card-tagline {
-    font-size: 12.5px;
-  }
-  .hub-card-foot {
     font-size: 11.5px;
   }
+  .hub-card-name {
+    font-size: 15.5px;
+  }
+  .hub-card-tagline {
+    font-size: 13px;
+  }
+  .hub-card-foot {
+    font-size: 12px;
+  }
 
+  /* 1366x768 HUD: 316px left + 684px center + 326px right (14px inset, 6px gap) */
   .hud-layer {
-    grid-template-columns: minmax(280px, 355px) 1fr minmax(270px, 345px);
+    grid-template-columns: minmax(256px, 316px) minmax(0, 1fr) minmax(268px, 326px);
+    gap: 6px;
+  }
+  .hud-mission-box {
+    padding: 6px 10px 7px;
   }
   .hud-mission-title {
-    font-size: 17.5px;
+    font-size: 17px;
   }
   .hud-mission-module {
-    font-size: 13.5px;
+    font-size: 13px;
+    color: rgba(255, 255, 255, 0.82);
+  }
+  .hud-level-bar {
+    margin-top: 4px;
+    gap: 4px;
   }
   .hud-level-btn {
-    height: 33px;
-    padding: 0 calc(8px + var(--btn-cut)) 0 8px;
-    font-size: 14px;
+    height: 30px;
+    padding: 0 calc(6px + var(--btn-cut)) 0 7px;
+    font-size: 13.5px;
   }
   .hud-objective-pill {
-    font-size: 14.5px;
-    line-height: 1.42;
-    padding: 6px 10px;
+    font-size: 13.5px;
+    line-height: 1.38;
+    padding: 5px 9px;
   }
   .hud-objective-tag {
     font-size: 12.5px;
   }
+  .hud-metric-card {
+    padding: 5px 9px;
+  }
   .hud-metric-head {
-    font-size: 11px;
-    color: rgba(255, 255, 255, 0.5);
+    font-size: 13px;
+    color: rgba(255, 255, 255, 0.82);
+    font-weight: 600;
   }
   .hud-metric-status {
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: 12px;
   }
   .hud-metric-val {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
-    font-size: 19px;
+    font-size: 19.5px;
     color: #ffffff;
   }
   .hud-btn {
-    height: 37px;
-    padding: 0 calc(11px + var(--btn-cut)) 0 11px;
-    font-size: 14.5px;
+    height: 34px;
+    padding: 0 calc(9px + var(--btn-cut)) 0 10px;
+    font-size: 14px;
   }
   .hud-controls-chip {
     font-size: 13.5px;
-    line-height: 1.4;
-    padding: 6px 11px;
+    line-height: 1.36;
+    padding: 5px 9px;
+    color: rgba(255, 255, 255, 0.86);
+  }
+  .hud-tactile-deck {
+    padding: 5px 9px;
+    gap: 5px;
   }
   .deck-ctrl-btn {
-    min-height: 39px;
-    padding: 0 calc(11px + var(--btn-cut)) 0 11px;
-    font-size: 14.5px;
+    --btn-cut: 6px;
+    min-height: 35px;
+    padding: 0 calc(8px + var(--btn-cut)) 0 9px;
+    font-size: 14px;
   }
   .deck-slider-group {
-    font-size: 14px;
-    padding: 5px 11px;
+    font-size: 13.5px;
+    padding: 4px 9px;
+  }
+  .hud-bottom-right {
+    width: min(318px, 24vw);
+  }
+  .science-toast {
+    padding: 7px 10px;
+  }
+  .science-toast-tag {
+    font-size: 12px;
   }
   .science-toast-text {
-    font-size: 14.5px;
+    font-size: 14px;
+    line-height: 1.42;
   }
 
   .modal-title-group h2 {
     font-size: 20px;
   }
   .modal-title-group p {
-    font-size: 13.5px;
+    font-size: 14px;
   }
   .btn-primary,
   .btn-gold,
@@ -1321,6 +1396,6 @@ body {
     font-size: 14.5px;
   }
   .codex-tab {
-    font-size: 13px;
+    font-size: 13.5px;
   }
 }

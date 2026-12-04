@@ -1,10 +1,13 @@
 import {
   clamp,
+  computeSafeViewport,
   dist,
   drawCornerBrackets,
   drawFuiBeam3Layer,
   drawFuiLeader,
+  drawFuiTag,
   drawRadarTickRing,
+  FONT_MONO_CN,
   FUI_DASH_ALERT,
   FUI_DASH_FINE,
   FUI_DASH_ISO_INNER,
@@ -12,6 +15,7 @@ import {
   FUI_DASH_NONE,
   FUI_SAFE_MARGIN,
   lerp,
+  measureCachedText,
   ParticleSystem,
   setupHiDPICanvas,
   StarfieldRenderer,
@@ -26,6 +30,13 @@ import type {
 } from '../../core/game-interface';
 import { getHatchingPattern } from '../../core/materials';
 import { isLowPerf } from '../../core/perf-profile';
+
+const GNSS_CMP_NUM = (a: number, b: number) => a - b;
+const GNSS_FONT_LAT = `600 13px ${FONT_MONO_CN}`;
+const GNSS_FONT_TAG = `700 13.5px ${FONT_MONO_CN}`;
+const GNSS_FONT_SUB = `600 12.5px ${FONT_MONO_CN}`;
+const GNSS_FONT_VERNIER = `600 13px ${FONT_MONO_CN}`;
+const GNSS_FONT_VERNIER_VAL = `700 14px ${FONT_MONO_CN}`;
 
 /**
  * 05 — 北斗高精度定位 (BEIDOU GNSS PRECISION)
@@ -396,32 +407,56 @@ export const eclssGame: GameModule = {
     };
     let lastMrW = -1;
     let lastMrH = -1;
+    let needsRender = true;
+    let hudSyncAccum = 0;
+    let lastCursor = '';
     const tmpTargetPos = { x: 0, y: 0 };
     const selectedScratch: GnssSat[] = [];
     const anglesScratch: number[] = [];
+
+    // Offscreen static map cache + cached iono patterns (zero per-frame static redraws!)
+    let staticMapCache: HTMLCanvasElement | null = null;
+    let staticMapKey = '';
+    const ionoWarnHatch = getHatchingPattern(ctx, 'rgba(255, 59, 48, 0.34)', 9, 1.1, 'rgba(255, 59, 48, 0.04)');
+    const ionoClearHatch = getHatchingPattern(ctx, 'rgba(56, 189, 248, 0.18)', 11, 1, 'rgba(56, 189, 248, 0.03)');
+
+    // Dirty-checked tactile deck caches
+    let lastDualCls = '';
+    let lastDualTxt = '';
+    let lastLockCls = '';
+    let lastLockTxt = '';
+    let lastRouteDis = false;
+    let lastRouteTxt = '';
+    let lastRouteCls = '';
+    let lastMpCls = '';
+    let lastMpTxt = '';
+    let lastCapCls = '';
+    let lastCapTxt = '';
 
     function getMapRect(w: number, h: number): MapRect {
       if (w === lastMrW && h === lastMrH) return cachedMr;
       lastMrW = w;
       lastMrH = h;
-      const compact = h <= 760 || w <= 1440;
-      const topSafe = compact ? 150 : 176;
-      const botSafe = compact ? 94 : 108;
-      const sidePad = Math.max(FUI_SAFE_MARGIN, clamp(w * 0.032, FUI_SAFE_MARGIN, 50));
+      const sv = computeSafeViewport(w, h, { deckRows: 1 });
+      const topSafe = sv.top + (sv.compact ? 6 : 8);
+      const botSafe = sv.compact ? 74 : 92;
+      const sidePad = Math.max(sv.inset, clamp(w * 0.024, sv.inset, 44));
       const pw = Math.max(540, w - sidePad * 2);
-      const ph = Math.max(320, h - topSafe - botSafe);
-      const vernierW = clamp(pw * 0.48, 340, 520);
+      const ph = Math.max(300, h - topSafe - botSafe);
+      const vernierW = clamp(pw * 0.50, 420, 580);
       const vernierH = 44;
+      const mapH = ph - 54;
       cachedMr.x = sidePad;
       cachedMr.y = topSafe;
       cachedMr.w = pw;
       cachedMr.h = ph;
       cachedMr.cx = sidePad + pw * 0.5;
-      cachedMr.cy = topSafe + (ph - 52) * 0.5;
+      cachedMr.cy = topSafe + mapH * 0.5;
       cachedMr.vernierX = sidePad + (pw - vernierW) * 0.5;
-      cachedMr.vernierY = topSafe + ph - vernierH - 6;
+      cachedMr.vernierY = topSafe + mapH + 6;
       cachedMr.vernierW = vernierW;
       cachedMr.vernierH = vernierH;
+      needsRender = true;
       return cachedMr;
     }
 
@@ -481,7 +516,7 @@ export const eclssGame: GameModule = {
         out.y = mr.cy;
       } else {
         out.x = mr.x + activeTarget.nx * mr.w;
-        out.y = mr.y + activeTarget.ny * (mr.h - 46);
+        out.y = mr.y + activeTarget.ny * (mr.h - 54);
       }
       return out;
     }
@@ -489,7 +524,7 @@ export const eclssGame: GameModule = {
     function computeFixAndMetrics(mr: MapRect): void {
       const cfg = getCfg();
       const targetPos = getTargetCanvasPosInto(mr, tmpTargetPos);
-      const mapInnerH = mr.h - 46;
+      const mapInnerH = mr.h - 54;
 
       // 1. Evaluate each satellite's signal quality (terrain masking, urban multipath, ionosphere)
       selectedScratch.length = 0;
@@ -565,14 +600,14 @@ export const eclssGame: GameModule = {
         const s = selectedScratch[i];
         anglesScratch.push(Math.atan2(s.y - targetPos.y, s.x - targetPos.x));
       }
-      anglesScratch.sort((a, b) => a - b);
+      anglesScratch.sort(GNSS_CMP_NUM);
       let maxGap = 0;
       for (let i = 0; i < anglesScratch.length; i++) {
         const next = i + 1 < anglesScratch.length ? anglesScratch[i + 1] : anglesScratch[0] + Math.PI * 2;
         maxGap = Math.max(maxGap, next - anglesScratch[i]);
       }
       const spreadPenalty = clamp((maxGap - 2.09) / 2.2, 0, 1.8);
-      computedGeometryScore = Number((1.35 + spreadPenalty * 2.6 + (selectedScratch.length === 4 ? -0.15 : 0)).toFixed(2));
+      computedGeometryScore = Math.round((1.35 + spreadPenalty * 2.6 + (selectedScratch.length === 4 ? -0.15 : 0)) * 100) / 100;
 
       // 3. Residual clock bias (ns) -> meters
       const residualClockNs = activeTarget.initialClockBiasNs + userClockOffsetNs;
@@ -607,9 +642,8 @@ export const eclssGame: GameModule = {
       estimatedFix.y = targetPos.y + biasVecY * 0.45 + Math.sin(meanAngle) * clockShift * 0.45;
       estimatedFix.valid = true;
 
-      computedErrorMeters = Number(
-        Math.max(0.18, (clockErrM + mpErrM + ionoErrM) * (0.72 + computedGeometryScore * 0.16)).toFixed(2)
-      );
+      computedErrorMeters =
+        Math.round(Math.max(0.18, (clockErrM + mpErrM + ionoErrM) * (0.72 + computedGeometryScore * 0.16)) * 100) / 100;
 
       const rapidL3 = levelIndex === 2 && captureMode === 'rapid';
       const acceptableError = rapidL3 ? 18 : cfg.lockToleranceMeters;
@@ -854,7 +888,7 @@ export const eclssGame: GameModule = {
       btnClockMinus = document.createElement('button');
       btnClockMinus.type = 'button';
       btnClockMinus.className = 'deck-ctrl-btn';
-      btnClockMinus.textContent = '钟差收缩 A';
+      btnClockMinus.textContent = '钟差− A';
       btnClockMinus.title = '减小接收机时钟偏移，收紧测距圆弧 (长按 A 或向上滚轮)';
       btnClockMinus.addEventListener('pointerdown', () => keysHeld.add('a'));
       btnClockMinus.addEventListener('pointerup', () => keysHeld.delete('a'));
@@ -863,7 +897,7 @@ export const eclssGame: GameModule = {
       btnClockPlus = document.createElement('button');
       btnClockPlus.type = 'button';
       btnClockPlus.className = 'deck-ctrl-btn';
-      btnClockPlus.textContent = '钟差扩张 D';
+      btnClockPlus.textContent = '钟差+ D';
       btnClockPlus.title = '增大接收机时钟偏移，外扩测距圆弧 (长按 D 或向下滚轮)';
       btnClockPlus.addEventListener('pointerdown', () => keysHeld.add('d'));
       btnClockPlus.addEventListener('pointerup', () => keysHeld.delete('d'));
@@ -872,7 +906,7 @@ export const eclssGame: GameModule = {
       btnDualFreq = document.createElement('button');
       btnDualFreq.type = 'button';
       btnDualFreq.className = 'deck-ctrl-btn';
-      btnDualFreq.textContent = '双频组合 Q';
+      btnDualFreq.textContent = '双频 Q';
       btnDualFreq.title = '使用 B1C + B2a 教学型双频组合，减弱一阶电离层延迟；不消除多径 (Q)';
       btnDualFreq.style.display = cfg.hasIono ? '' : 'none';
       btnDualFreq.addEventListener('click', () => {
@@ -884,17 +918,17 @@ export const eclssGame: GameModule = {
       btnLock = document.createElement('button');
       btnLock.type = 'button';
       btnLock.className = 'deck-ctrl-btn is-gold';
-      btnLock.textContent = '锁定上报坐标 Space';
+      btnLock.textContent = '提交坐标 Spc';
       btnLock.title = '当可用卫星数、几何与模拟误差满足当前方案时按 Space 提交坐标';
       btnLock.addEventListener('click', () => attemptLockFix());
 
       btnClear = document.createElement('button');
       btnClear.type = 'button';
       btnClear.className = 'deck-ctrl-btn';
-      btnClear.textContent = '清空选星 E';
+      btnClear.textContent = '清空 E';
       btnClear.title = '取消全部已选卫星重新构建几何构型 (E)';
       btnClear.addEventListener('click', () => {
-        sats.forEach((s) => (s.selected = false));
+        for (let i = 0; i < sats.length; i++) sats[i].selected = false;
         host.audio.playSwitch();
       });
 
@@ -955,38 +989,48 @@ export const eclssGame: GameModule = {
         btnMultipathFilter,
         btnCaptureMode
       );
-      updateDeckButtons();
+      updateDeckButtons(true);
     }
 
-    function updateDeckButtons(): void {
-      if (btnDualFreq) {
-        btnDualFreq.className = dualFreqEnabled ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn';
-        btnDualFreq.textContent = dualFreqEnabled ? '双频组合已启 Q' : '双频组合 Q';
+    function updateDeckButtons(force = false): void {
+      if (btnDualFreq && btnDualFreq.style.display !== 'none') {
+        const nextCls = dualFreqEnabled ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn';
+        const nextTxt = dualFreqEnabled ? '双频已启 Q' : '双频 Q';
+        if (force || nextCls !== lastDualCls) { btnDualFreq.className = nextCls; lastDualCls = nextCls; }
+        if (force || nextTxt !== lastDualTxt) { btnDualFreq.textContent = nextTxt; lastDualTxt = nextTxt; }
       }
       if (btnLock) {
-        btnLock.className = canLockNow ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn is-gold';
-        btnLock.textContent = precisionCaptureActive
-          ? `稳定采样 ${Math.round(precisionCaptureProgress * 100)}% · Space 取消`
+        const nextCls = canLockNow ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn is-gold';
+        const nextTxt = precisionCaptureActive
+          ? `精测 ${Math.round(precisionCaptureProgress * 100)}% Spc`
           : levelIndex === 2 && captureMode === 'precision'
-          ? '开始稳定精测 Space'
+          ? '开始精测 Spc'
           : canLockNow
           ? levelIndex === 2
-            ? '快速交付坐标 Space'
-            : '位置可用 · 提交 Space'
-          : '提交坐标 Space';
+            ? '快速交付 Spc'
+            : '可锁定 Spc'
+          : '提交坐标 Spc';
+        if (force || nextCls !== lastLockCls) { btnLock.className = nextCls; lastLockCls = nextCls; }
+        if (force || nextTxt !== lastLockTxt) { btnLock.textContent = nextTxt; lastLockTxt = nextTxt; }
       }
-      if (btnRoute) {
-        btnRoute.disabled = routeChoiceLocked;
-        btnRoute.textContent = routeChoiceLocked ? '本目标路线已锁定' : '改走山脊路线 · 窗口 −8s';
-        btnRoute.className = routeMode === 'ridge' ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn';
+      if (btnRoute && btnRoute.style.display !== 'none') {
+        const nextTxt = routeChoiceLocked ? '路线已锁定' : '山脊绕行 −8s';
+        const nextCls = routeMode === 'ridge' ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn';
+        if (force || routeChoiceLocked !== lastRouteDis) { btnRoute.disabled = routeChoiceLocked; lastRouteDis = routeChoiceLocked; }
+        if (force || nextTxt !== lastRouteTxt) { btnRoute.textContent = nextTxt; lastRouteTxt = nextTxt; }
+        if (force || nextCls !== lastRouteCls) { btnRoute.className = nextCls; lastRouteCls = nextCls; }
       }
-      if (btnMultipathFilter) {
-        btnMultipathFilter.className = multipathFilterEnabled ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn';
-        btnMultipathFilter.textContent = multipathFilterEnabled ? '多径筛查已启用' : '启用多径筛查';
+      if (btnMultipathFilter && btnMultipathFilter.style.display !== 'none') {
+        const nextCls = multipathFilterEnabled ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn';
+        const nextTxt = multipathFilterEnabled ? '多径筛查✓' : '多径筛查';
+        if (force || nextCls !== lastMpCls) { btnMultipathFilter.className = nextCls; lastMpCls = nextCls; }
+        if (force || nextTxt !== lastMpTxt) { btnMultipathFilter.textContent = nextTxt; lastMpTxt = nextTxt; }
       }
-      if (btnCaptureMode) {
-        btnCaptureMode.className = captureMode === 'precision' ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn';
-        btnCaptureMode.textContent = captureMode === 'precision' ? '方案：稳定精测' : '方案：快速巡测';
+      if (btnCaptureMode && btnCaptureMode.style.display !== 'none') {
+        const nextCls = captureMode === 'precision' ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn';
+        const nextTxt = captureMode === 'precision' ? '稳定精测' : '快速巡测';
+        if (force || nextCls !== lastCapCls) { btnCaptureMode.className = nextCls; lastCapCls = nextCls; }
+        if (force || nextTxt !== lastCapTxt) { btnCaptureMode.textContent = nextTxt; lastCapTxt = nextTxt; }
       }
     }
 
@@ -1098,7 +1142,7 @@ export const eclssGame: GameModule = {
     // =========================================================================
 
     function getCanvasPos(e: PointerEvent | WheelEvent): { x: number; y: number } {
-      const r = canvas.getBoundingClientRect();
+      const r = hi.getRect();
       return { x: e.clientX - r.left, y: e.clientY - r.top };
     }
 
@@ -1177,7 +1221,11 @@ export const eclssGame: GameModule = {
         x <= mr.vernierX + mr.vernierW &&
         y >= mr.vernierY &&
         y <= mr.vernierY + mr.vernierH;
-      canvas.style.cursor = hoveredSatId ? 'pointer' : onVernier ? 'ew-resize' : 'default';
+      const nextCur = hoveredSatId ? 'pointer' : onVernier ? 'ew-resize' : 'default';
+      if (lastCursor !== nextCur) {
+        lastCursor = nextCur;
+        canvas.style.cursor = nextCur;
+      }
     };
 
     const onPointerUp = () => {
@@ -1255,14 +1303,14 @@ export const eclssGame: GameModule = {
         userClockOffsetNs = clamp(userClockOffsetNs + tuneRate * dt, -220, 220);
       }
 
-      // Advance orbiting BeiDou satellites smoothly around map perimeter
-      const rx = mr.w * 0.44;
-      const ry = (mr.h - 52) * 0.43;
-      for (const sat of sats) {
+      // Advance orbiting BeiDou satellites smoothly around map perimeter (aligned with mapH = mr.h - 54)
+      const rx = mr.w * 0.43;
+      const ry = (mr.h - 54) * 0.41;
+      for (let i = 0; i < sats.length; i++) {
+        const sat = sats[i];
         sat.orbitAngle += sat.orbitSpeed * dt;
         sat.x = mr.cx + Math.cos(sat.orbitAngle) * rx * (sat.orbitRxFactor / 0.44);
         sat.y = mr.cy + Math.sin(sat.orbitAngle) * ry * (sat.orbitRyFactor / 0.42);
-        // Smooth elevation variation (24°..78°)
         sat.elevationDeg = Math.round(50 + 27 * Math.sin(sat.orbitAngle * 1.5 + sat.orbitSpeed * 30));
       }
 
@@ -1324,122 +1372,129 @@ export const eclssGame: GameModule = {
         if (notes[i].life <= 0) notes.splice(i, 1);
       }
 
-      // Update Top-Right Telemetry (no array allocation)
-      let selCnt = 0;
-      for (let i = 0; i < sats.length; i++) {
-        if (sats[i].selected) selCnt++;
-      }
-      host.hud.updateMetric('m1', {
-        value: `${fixesDone} / ${cfg.targetFixes}`,
-        ratio: fixesDone / cfg.targetFixes,
-        status: fixesDone >= cfg.targetFixes ? 'nominal' : 'info',
-      });
-      host.hud.updateMetric('m2', {
-        value: selectedScratch.length < 4 ? `可用 ${selectedScratch.length}/4 星` : `${computedErrorMeters.toFixed(2)} m · ${selectedScratch.length} 星`,
-        ratio: selectedScratch.length < 4 ? selectedScratch.length / 4 : clamp(1 - computedErrorMeters / 18, 0.05, 1),
-        status:
-          selectedScratch.length < 4
-            ? 'info'
-            : canLockNow
-            ? 'nominal'
-            : computedErrorMeters <= cfg.lockToleranceMeters * 2
-            ? 'caution'
-            : 'critical',
-      });
-      host.hud.updateMetric('m3', {
+      // Throttled Top-Right Telemetry (~10Hz; eliminates 60Hz DOM writes)
+      hudSyncAccum += dt;
+      if (hudSyncAccum >= 0.09) {
+        hudSyncAccum = 0;
+        host.hud.updateMetric('m1', {
+          value: `${fixesDone} / ${cfg.targetFixes}`,
+          ratio: fixesDone / cfg.targetFixes,
+          status: fixesDone >= cfg.targetFixes ? 'nominal' : 'info',
+        });
+        host.hud.updateMetric('m2', {
+          value: selectedScratch.length < 4 ? `可用 ${selectedScratch.length}/4星` : `${computedErrorMeters.toFixed(1)}m · ${selectedScratch.length}星`,
+          ratio: selectedScratch.length < 4 ? selectedScratch.length / 4 : clamp(1 - computedErrorMeters / 18, 0.05, 1),
+          status:
+            selectedScratch.length < 4
+              ? 'info'
+              : canLockNow
+              ? 'nominal'
+              : computedErrorMeters <= cfg.lockToleranceMeters * 2
+              ? 'caution'
+              : 'critical',
+        });
+        host.hud.updateMetric('m3', {
           value: selectedScratch.length < 4 ? '—' : `${computedGeometryScore.toFixed(2)}`,
           ratio: selectedScratch.length < 4 ? 0 : clamp(1 - (computedGeometryScore - 1.2) / 4, 0.08, 1),
           status: selectedScratch.length < 4 ? 'info' : computedGeometryScore <= cfg.geometryScoreLimit ? 'nominal' : 'caution',
-      });
-      host.hud.updateMetric('m4', {
-        value: `${activeTarget ? Math.ceil(activeTarget.patience) : 0}s / ${Math.ceil(timeLeft)}s`,
-        ratio: timeLeft / cfg.timeLimit,
-        status: timeLeft <= 20 ? 'critical' : timeLeft <= 38 ? 'caution' : 'nominal',
-      });
-      updateDeckButtons();
+        });
+        host.hud.updateMetric('m4', {
+          value: `${activeTarget ? Math.ceil(activeTarget.patience) : 0}s / ${Math.ceil(timeLeft)}s`,
+          ratio: timeLeft / cfg.timeLimit,
+          status: timeLeft <= 20 ? 'critical' : timeLeft <= 38 ? 'caution' : 'nominal',
+        });
+        updateDeckButtons();
+      }
     }
 
     // =========================================================================
     // CANVAS RENDERING — ENDFIELD + SPACEX FUI CARTOGRAPHIC GNSS RADAR COMMAND
     // =========================================================================
 
-    function drawCartographicMap(w: number, h: number, mr: MapRect): void {
+    function ensureStaticMapCache(w: number, h: number, mr: MapRect): HTMLCanvasElement {
+      const dpr = hi.getDpr();
+      const key = `${w}x${h}_${dpr}_${levelIndex}`;
+      if (staticMapCache && staticMapKey === key) return staticMapCache;
+
+      const c = staticMapCache ?? document.createElement('canvas');
+      c.width = Math.ceil(w * dpr);
+      c.height = Math.ceil(h * dpr);
+      const g = c.getContext('2d', { alpha: false })!;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+
       const cfg = getCfg();
       const mapH = mr.h - 54;
 
-      // 1. Matte deep-space charcoal (#090B0E), zero blue gradient
-      ctx.fillStyle = '#090B0E';
-      ctx.fillRect(0, 0, w, h);
-      if (!isLowPerf()) {
-        ctx.globalAlpha = 0.24;
-        starfield.draw(ctx, w, h, elapsed, elapsed * 0.25, 0, false);
-        ctx.globalAlpha = 1;
-      }
+      // 1. Matte deep-space charcoal (#090B0E)
+      g.fillStyle = '#090B0E';
+      g.fillRect(0, 0, w, h);
 
-      // 2. Main Architectural FUI Map Viewport (sharp 1px hairline border)
-      ctx.save();
-      ctx.fillStyle = '#0B0E13';
-      ctx.fillRect(mr.x, mr.y, mr.w, mapH);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(mr.x, mr.y, mr.w, mapH);
+      // 2. Main Architectural FUI Map Viewport
+      g.fillStyle = '#0B0E13';
+      g.fillRect(mr.x, mr.y, mr.w, mapH);
+      g.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+      g.lineWidth = 1;
+      g.strokeRect(mr.x, mr.y, mr.w, mapH);
 
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(mr.x, mr.y, mr.w, mapH);
-      ctx.clip();
+      g.save();
+      g.beginPath();
+      g.rect(mr.x, mr.y, mr.w, mapH);
+      g.clip();
 
-      // Precision 1px Lat/Lon Grid (rgba(255,255,255,0.08)) + Indented Left Latitude Ruler (4px ticks)
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-      ctx.lineWidth = 1;
+      // Precision 1px Lat/Lon Grid
+      g.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      g.lineWidth = 1;
       const gStep = 64;
-      ctx.beginPath();
+      g.beginPath();
       for (let gx = mr.x + gStep; gx < mr.x + mr.w; gx += gStep) {
-        ctx.moveTo(gx, mr.y);
-        ctx.lineTo(gx, mr.y + mapH);
+        g.moveTo(gx, mr.y);
+        g.lineTo(gx, mr.y + mapH);
       }
       for (let gy = mr.y + gStep; gy < mr.y + mapH; gy += gStep) {
-        ctx.moveTo(mr.x, gy);
-        ctx.lineTo(mr.x + mr.w, gy);
+        g.moveTo(mr.x, gy);
+        g.lineTo(mr.x + mr.w, gy);
       }
-      ctx.stroke();
+      g.stroke();
 
-      // Left Latitude Scale inside 24px safe margin with 4px ticks (below top-left HUD pill)
-      ctx.font = '500 10.5px "JetBrains Mono", monospace';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
+      // Crisp Left Latitude Scale (13px, 0.78 alpha, batched ticks)
+      g.strokeStyle = 'rgba(255, 255, 255, 0.42)';
+      g.beginPath();
       for (let row = 1; row <= 4; row++) {
         const ty = mr.y + (mapH * row) / 5;
-        if (ty < 214) continue;
+        g.moveTo(mr.x + 4, ty);
+        g.lineTo(mr.x + 9, ty);
+      }
+      g.stroke();
+
+      g.font = GNSS_FONT_LAT;
+      g.textAlign = 'left';
+      g.textBaseline = 'middle';
+      g.fillStyle = 'rgba(255, 255, 255, 0.78)';
+      for (let row = 1; row <= 4; row++) {
+        const ty = mr.y + (mapH * row) / 5;
         const lat = (40.15 - row * 0.09).toFixed(2);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
-        ctx.beginPath();
-        ctx.moveTo(mr.x + 4, ty);
-        ctx.lineTo(mr.x + 8, ty);
-        ctx.stroke();
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
-        ctx.fillText(`${lat}°N`, mr.x + 12, ty);
+        g.fillText(`${lat}°N`, mr.x + 13, ty);
       }
 
-      // 3. Map Environment Features
+      // 3. Static Map Environment Features
       if (cfg.mapStyle === 'mountain') {
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-        ctx.lineWidth = 1;
+        g.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+        g.lineWidth = 1;
         for (let pIdx = 0; pIdx < 2; pIdx++) {
           const px = mr.x + mr.w * (pIdx === 0 ? 0.28 : 0.7);
           const py = mr.y + mapH * (pIdx === 0 ? 0.36 : 0.62);
           const pr = pIdx === 0 ? 96 : 108;
           for (let ring = 1; ring <= 4; ring++) {
-            ctx.beginPath();
-            ctx.ellipse(px, py, pr * (ring / 4), pr * 0.68 * (ring / 4), 0.35, 0, Math.PI * 2);
-            ctx.stroke();
+            g.beginPath();
+            g.ellipse(px, py, pr * (ring / 4), pr * 0.68 * (ring / 4), 0.35, 0, Math.PI * 2);
+            g.stroke();
           }
         }
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.28)';
-        ctx.lineWidth = 1.3;
-        ctx.beginPath();
-        ctx.moveTo(mr.x, mr.y + mapH * 0.78);
-        ctx.bezierCurveTo(
+        g.strokeStyle = 'rgba(56, 189, 248, 0.30)';
+        g.lineWidth = 1.4;
+        g.beginPath();
+        g.moveTo(mr.x, mr.y + mapH * 0.78);
+        g.bezierCurveTo(
           mr.x + mr.w * 0.3,
           mr.y + mapH * 0.66,
           mr.x + mr.w * 0.65,
@@ -1447,58 +1502,18 @@ export const eclssGame: GameModule = {
           mr.x + mr.w,
           mr.y + mapH * 0.72
         );
-        ctx.stroke();
-
-        if (activeTarget) {
-          const targetX = mr.x + activeTarget.nx * mr.w;
-          const targetY = mr.y + activeTarget.ny * mapH;
-          for (let routeIndex = 0; routeIndex < 2; routeIndex++) {
-            const routeKind = routeIndex === 0 ? 'valley' : 'ridge';
-            const routePoints = MOUNTAIN_ROUTES[routeKind];
-            const activeRoute = routeMode === routeKind;
-            ctx.strokeStyle = activeRoute ? '#38BDF8' : 'rgba(255, 255, 255, 0.24)';
-            ctx.fillStyle = activeRoute ? '#38BDF8' : 'rgba(255, 255, 255, 0.56)';
-            ctx.lineWidth = activeRoute ? 2 : 1;
-            ctx.setLineDash(activeRoute ? FUI_DASH_FINE : FUI_DASH_ALERT);
-            ctx.beginPath();
-            ctx.moveTo(mr.x + mr.w * 0.1, mr.y + mapH * 0.78);
-            for (let pointIndex = 0; pointIndex < routePoints.length; pointIndex++) {
-              ctx.lineTo(
-                mr.x + routePoints[pointIndex].nx * mr.w,
-                mr.y + routePoints[pointIndex].ny * mapH
-              );
-            }
-            ctx.lineTo(targetX, targetY);
-            ctx.stroke();
-            ctx.setLineDash(FUI_DASH_NONE);
-            const labelPoint = routePoints[0];
-            ctx.font = '700 10px "JetBrains Mono", "Noto Sans SC", monospace';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'bottom';
-            ctx.fillText(
-              routeKind === 'ridge' ? '山脊 · 少遮挡 / −8s' : '谷地 · 省时 / 遮挡较多',
-              mr.x + labelPoint.nx * mr.w,
-              mr.y + labelPoint.ny * mapH - 6
-            );
-          }
-        }
+        g.stroke();
       } else {
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(mr.x + mr.w * 0.48, mr.y);
-        ctx.lineTo(mr.x + mr.w * 0.48, mr.y + mapH);
-        ctx.moveTo(mr.x, mr.y + mapH * 0.48);
-        ctx.lineTo(mr.x + mr.w, mr.y + mapH * 0.48);
-        ctx.stroke();
+        g.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+        g.lineWidth = 1;
+        g.beginPath();
+        g.moveTo(mr.x + mr.w * 0.48, mr.y);
+        g.lineTo(mr.x + mr.w * 0.48, mr.y + mapH);
+        g.moveTo(mr.x, mr.y + mapH * 0.48);
+        g.lineTo(mr.x + mr.w, mr.y + mapH * 0.48);
+        g.stroke();
 
-        const bldgHatch = getHatchingPattern(
-          ctx,
-          'rgba(255, 255, 255, 0.14)',
-          8,
-          1,
-          'rgba(18, 22, 30, 0.92)'
-        );
+        const bldgHatch = getHatchingPattern(g, 'rgba(255, 255, 255, 0.14)', 8, 1, 'rgba(18, 22, 30, 0.92)');
         for (let i = 0; i < CBD_BUILDINGS.length; i++) {
           const b = CBD_BUILDINGS[i];
           const bx = mr.x + b.nx * mr.w;
@@ -1506,92 +1521,176 @@ export const eclssGame: GameModule = {
           const bw = b.nw * mr.w;
           const bh = b.nh * mapH;
 
-          ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
-          ctx.fillRect(bx + 4, by + 4, bw, bh);
-          ctx.fillStyle = bldgHatch ?? '#12161E';
-          ctx.fillRect(bx, by, bw, bh);
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
-          ctx.lineWidth = 1;
-          ctx.strokeRect(bx, by, bw, bh);
+          g.fillStyle = 'rgba(0, 0, 0, 0.45)';
+          g.fillRect(bx + 4, by + 4, bw, bh);
+          g.fillStyle = bldgHatch ?? '#12161E';
+          g.fillRect(bx, by, bw, bh);
+          g.strokeStyle = 'rgba(255, 255, 255, 0.30)';
+          g.lineWidth = 1;
+          g.strokeRect(bx, by, bw, bh);
 
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
-          ctx.font = '700 12.5px "JetBrains Mono", "Noto Sans SC", monospace';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(`高楼 ${b.heightFloors}F`, bx + bw * 0.5, by + bh * 0.5);
+          drawFuiTag(g, bx + bw * 0.5, by + bh * 0.5, `高楼 ${b.heightFloors}F`, '#f1f5f9', 'center', GNSS_FONT_TAG, 0.88);
         }
-      }
-
-      // 4. Ionosphere Disturbance Fronts (Level 3 — 45° Hatched Zone + Double Dashed Contours + CAD Leader)
-      const ionoWarnHatch = getHatchingPattern(
-        ctx,
-        'rgba(255, 59, 48, 0.34)',
-        9,
-        1.1,
-        'rgba(255, 59, 48, 0.04)'
-      );
-      const ionoClearHatch = getHatchingPattern(
-        ctx,
-        'rgba(56, 189, 248, 0.18)',
-        11,
-        1,
-        'rgba(56, 189, 248, 0.03)'
-      );
-      for (let i = 0; i < ionoFronts.length; i++) {
-        const fr = ionoFronts[i];
-        const fx = mr.x + fr.nx * mr.w;
-        const fy = mr.y + fr.ny * mapH;
-        const frx = fr.rxNorm * mr.w;
-        const fry = fr.ryNorm * mapH;
-        const pat = dualFreqEnabled ? ionoClearHatch : ionoWarnHatch;
-        const contourCol = dualFreqEnabled ? 'rgba(56, 189, 248, 0.48)' : 'rgba(255, 59, 48, 0.65)';
-        const labelCol = dualFreqEnabled ? '#38BDF8' : '#FF3B30';
-
-        if (pat) {
-          ctx.fillStyle = pat;
-          ctx.beginPath();
-          ctx.ellipse(fx, fy, frx, fry, 0, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        ctx.strokeStyle = contourCol;
-        ctx.lineWidth = 1;
-        ctx.setLineDash(FUI_DASH_ISO_OUTER);
-        ctx.beginPath();
-        ctx.ellipse(fx, fy, frx, fry, 0, 0, Math.PI * 2);
-        ctx.stroke();
-
-        ctx.setLineDash(FUI_DASH_ISO_INNER);
-        ctx.beginPath();
-        ctx.ellipse(fx, fy, frx * 0.62, fry * 0.62, 0, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash(FUI_DASH_NONE);
-
-        const flipL = fx + frx * 0.4 + 170 > mr.x + mr.w;
-        drawFuiLeader(
-          ctx,
-          fx + frx * (flipL ? -0.35 : 0.35),
-          fy - fry * 0.72,
-          flipL ? -14 : 14,
-          -14,
-          148,
-          labelCol,
-          dualFreqEnabled ? '双频组合：一阶电离层项已减弱' : '[!] 电离层延迟区 · 按 Q 启用双频组合',
-          labelCol,
-          '700 11.5px "JetBrains Mono", "Noto Sans SC", monospace'
-        );
       }
 
       // Sky-View Satellite Orbital Track Ring (1px hairline)
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
-      ctx.lineWidth = 1;
-      ctx.setLineDash(FUI_DASH_FINE);
-      ctx.beginPath();
-      ctx.ellipse(mr.cx, mr.cy, mr.w * 0.44, (mr.h - 52) * 0.43, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash(FUI_DASH_NONE);
+      g.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+      g.lineWidth = 1;
+      g.setLineDash(FUI_DASH_FINE);
+      g.beginPath();
+      g.ellipse(mr.cx, mr.cy, mr.w * 0.43, mapH * 0.41, 0, 0, Math.PI * 2);
+      g.stroke();
+      g.setLineDash(FUI_DASH_NONE);
+      g.restore();
 
-      // 5. Trilateration Ranging Circles & 3-Layer Additive Signal Lines
+      // Centered Top Skyplot Header cleanly above map border (crisp 13.5px)
+      g.fillStyle = 'rgba(255, 255, 255, 0.84)';
+      g.font = GNSS_FONT_TAG;
+      g.textAlign = 'center';
+      g.textBaseline = 'bottom';
+      g.fillText('北斗导航教学星空图 · 卫星轨迹与目标区均为模拟示意', mr.cx, mr.y - 6);
+
+      // Static Vernier bar backdrop, track & ticks
+      g.fillStyle = 'rgba(9, 11, 14, 0.88)';
+      g.fillRect(mr.vernierX, mr.vernierY, mr.vernierW, mr.vernierH);
+      const trackX = mr.vernierX + 18;
+      const trackW = mr.vernierW - 36;
+      const trackY = mr.vernierY + 31;
+      g.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+      g.lineWidth = 1.5;
+      g.beginPath();
+      g.moveTo(trackX, trackY);
+      g.lineTo(trackX + trackW, trackY);
+      g.stroke();
+
+      g.beginPath();
+      for (let t = -4; t <= 4; t++) {
+        const tx = trackX + ((t + 4) / 8) * trackW;
+        g.moveTo(tx, trackY - 4);
+        g.lineTo(tx, trackY + 4);
+      }
+      g.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+      g.lineWidth = 1;
+      g.stroke();
+
+      g.fillStyle = 'rgba(255, 255, 255, 0.86)';
+      g.font = GNSS_FONT_VERNIER;
+      g.textAlign = 'left';
+      g.textBaseline = 'top';
+      g.fillText('接收机钟差调节（拖动 / 滚轮 / A·D）', mr.vernierX + 12, mr.vernierY + 5);
+
+      staticMapCache = c;
+      staticMapKey = key;
+      return c;
+    }
+
+    function drawCartographicMap(w: number, h: number, mr: MapRect): void {
+      const cfg = getCfg();
+      const mapH = mr.h - 54;
+
+      // 1. 1-Blit Static Map Base (grid, lat ruler, terrain/buildings, orbital track, vernier chrome)
+      const cached = ensureStaticMapCache(w, h, mr);
+      ctx.drawImage(cached, 0, 0, w, h);
+
+      if (!isLowPerf()) {
+        ctx.globalAlpha = 0.22;
+        starfield.draw(ctx, w, h, elapsed, elapsed * 0.25, 0, false);
+        ctx.globalAlpha = 1;
+      }
+
+      ctx.save();
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(mr.x, mr.y, mr.w, mapH);
+      ctx.clip();
+
+      // Dynamic Mountain Route Lines (L1)
+      if (cfg.mapStyle === 'mountain' && activeTarget) {
+        const targetX = mr.x + activeTarget.nx * mr.w;
+        const targetY = mr.y + activeTarget.ny * mapH;
+        for (let routeIndex = 0; routeIndex < 2; routeIndex++) {
+          const routeKind = routeIndex === 0 ? 'valley' : 'ridge';
+          const routePoints = MOUNTAIN_ROUTES[routeKind];
+          const activeRoute = routeMode === routeKind;
+          ctx.strokeStyle = activeRoute ? '#38BDF8' : 'rgba(255, 255, 255, 0.32)';
+          ctx.lineWidth = activeRoute ? 2.2 : 1.1;
+          ctx.setLineDash(activeRoute ? FUI_DASH_FINE : FUI_DASH_ALERT);
+          ctx.beginPath();
+          ctx.moveTo(mr.x + mr.w * 0.1, mr.y + mapH * 0.78);
+          for (let pointIndex = 0; pointIndex < routePoints.length; pointIndex++) {
+            ctx.lineTo(
+              mr.x + routePoints[pointIndex].nx * mr.w,
+              mr.y + routePoints[pointIndex].ny * mapH
+            );
+          }
+          ctx.lineTo(targetX, targetY);
+          ctx.stroke();
+          ctx.setLineDash(FUI_DASH_NONE);
+          const labelPoint = routePoints[0];
+          drawFuiTag(
+            ctx,
+            mr.x + labelPoint.nx * mr.w,
+            mr.y + labelPoint.ny * mapH - 12,
+            routeKind === 'ridge' ? '山脊 · 少遮挡 / −8s' : '谷地 · 省时 / 遮挡多',
+            activeRoute ? '#38BDF8' : 'rgba(255, 255, 255, 0.84)',
+            'center',
+            GNSS_FONT_LAT,
+            0.86,
+            activeRoute ? '#38BDF8' : undefined
+          );
+        }
+      }
+
+      // 4. Ionosphere Disturbance Fronts (Level 3 — cached hatching patterns)
+      if (ionoFronts.length > 0) {
+        for (let i = 0; i < ionoFronts.length; i++) {
+          const fr = ionoFronts[i];
+          const fx = mr.x + fr.nx * mr.w;
+          const fy = mr.y + fr.ny * mapH;
+          const frx = fr.rxNorm * mr.w;
+          const fry = fr.ryNorm * mapH;
+          const pat = dualFreqEnabled ? ionoClearHatch : ionoWarnHatch;
+          const contourCol = dualFreqEnabled ? 'rgba(56, 189, 248, 0.52)' : 'rgba(255, 59, 48, 0.68)';
+          const labelCol = dualFreqEnabled ? '#38BDF8' : '#FF5B52';
+
+          if (pat) {
+            ctx.fillStyle = pat;
+            ctx.beginPath();
+            ctx.ellipse(fx, fy, frx, fry, 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          ctx.strokeStyle = contourCol;
+          ctx.lineWidth = 1;
+          ctx.setLineDash(FUI_DASH_ISO_OUTER);
+          ctx.beginPath();
+          ctx.ellipse(fx, fy, frx, fry, 0, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.setLineDash(FUI_DASH_ISO_INNER);
+          ctx.beginPath();
+          ctx.ellipse(fx, fy, frx * 0.62, fry * 0.62, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash(FUI_DASH_NONE);
+
+          const flipL = fx + frx * 0.4 + 210 > mr.x + mr.w;
+          const flipD = fy - fry * 0.72 < mr.y + 34;
+          drawFuiLeader(
+            ctx,
+            fx + frx * (flipL ? -0.35 : 0.35),
+            fy + fry * (flipD ? 0.55 : -0.72),
+            flipL ? -14 : 14,
+            flipD ? 14 : -14,
+            160,
+            labelCol,
+            dualFreqEnabled ? '双频已减弱电离层延迟' : '[!] 电离层延迟区 · 按 Q 开双频',
+            labelCol,
+            GNSS_FONT_LAT
+          );
+        }
+      }
+
+      // 5. Trilateration Ranging Circles & 3-Layer Signal Lines
       const tPos = getTargetCanvasPosInto(mr, tmpTargetPos);
       const residualClockNs = activeTarget ? activeTarget.initialClockBiasNs + userClockOffsetNs : 0;
       const clockPxOffset = residualClockNs * 0.28;
@@ -1605,7 +1704,7 @@ export const eclssGame: GameModule = {
 
         if ((sat.multipath || sat.terrainBlocked) && sat.reflectPt) {
           ctx.strokeStyle = sat.terrainBlocked ? '#FF9F43' : '#FF3B30';
-          ctx.lineWidth = 1.3;
+          ctx.lineWidth = 1.4;
           ctx.setLineDash(FUI_DASH_ALERT);
           ctx.lineDashOffset = -elapsed * 26;
           ctx.beginPath();
@@ -1647,7 +1746,6 @@ export const eclssGame: GameModule = {
           );
         }
 
-        // Trilateration Ranging Circle (centered at Satellite)
         if (!sat.terrainBlocked) {
           ctx.strokeStyle = hasIssue
             ? 'rgba(255, 159, 67, 0.82)'
@@ -1660,29 +1758,29 @@ export const eclssGame: GameModule = {
           ctx.stroke();
         }
 
-        // Physics overlay: FUI 45° leader annotation (zero rounded box)
         if (physicsOverlay) {
-          const mx = lerp(sat.x, tPos.x, 0.42);
-          const my = lerp(sat.y, tPos.y, 0.42);
+          const mx = lerp(sat.x, tPos.x, 0.36);
+          const my = lerp(sat.y, tPos.y, 0.36);
           const txt = sat.terrainBlocked
-            ? '[!] 地形遮挡 · 不参与解算'
+            ? '[!] 地形遮挡'
             : sat.multipath
-            ? '[!] 多径反射（教学偏差）'
+            ? '[!] 多径反射偏差'
             : sat.ionoAffected && !dualFreqEnabled
-            ? '[!] 电离层延迟项（教学示意）'
-            : '伪距观测示意';
+            ? '[!] 电离层延迟'
+            : '伪距观测';
           const col = hasIssue ? '#FF9F43' : canLockNow ? '#FFE600' : '#38BDF8';
+          const flipL = mx + 130 > mr.x + mr.w;
           drawFuiLeader(
             ctx,
             mx,
             my,
-            10,
+            flipL ? -10 : 10,
             -10,
             92,
             col,
             txt,
             col,
-            '700 11.5px "JetBrains Mono", "Noto Sans SC", monospace'
+            GNSS_FONT_LAT
           );
         }
       }
@@ -1703,7 +1801,6 @@ export const eclssGame: GameModule = {
         ctx.closePath();
         ctx.stroke();
 
-        // Geometric diamond beacon
         const targetCol = canLockNow ? '#FFE600' : '#FFFFFF';
         ctx.fillStyle = '#090B0E';
         ctx.strokeStyle = targetCol;
@@ -1722,25 +1819,19 @@ export const eclssGame: GameModule = {
         ctx.arc(tPos.x, tPos.y, 2.4, 0, Math.PI * 2);
         ctx.fill();
 
-        // FUI underline readout below target (zero rounded box)
         const missionLabel = `${activeTarget.title} · ${Math.ceil(activeTarget.patience)}s`;
-        const ruleW = 160;
-        ctx.strokeStyle = canLockNow ? '#FFE600' : 'rgba(255, 255, 255, 0.32)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(tPos.x, tPos.y + 9);
-        ctx.lineTo(tPos.x, tPos.y + 18);
-        ctx.moveTo(tPos.x - ruleW * 0.5, tPos.y + 18);
-        ctx.lineTo(tPos.x + ruleW * 0.5, tPos.y + 18);
-        ctx.stroke();
+        drawFuiTag(
+          ctx,
+          tPos.x,
+          tPos.y + 24,
+          missionLabel,
+          canLockNow ? '#FFE600' : '#FFFFFF',
+          'center',
+          GNSS_FONT_TAG,
+          0.88,
+          canLockNow ? '#FFE600' : 'rgba(255, 255, 255, 0.45)'
+        );
 
-        ctx.fillStyle = canLockNow ? '#FFE600' : '#FFFFFF';
-        ctx.font = '700 12.5px "JetBrains Mono", "Noto Sans SC", monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-        ctx.fillText(missionLabel, tPos.x, tPos.y + 22);
-
-        // Computed GNSS Fix Crosshair + Error Circle
         if (estimatedFix.valid) {
           const errR = clamp(computedErrorMeters * 4.5, 8, 56);
           ctx.save();
@@ -1765,17 +1856,18 @@ export const eclssGame: GameModule = {
 
           if (canLockNow) {
             drawCornerBrackets(ctx, errR + 6, errR + 6, 8, '#FFE600', 1.4);
+            const flipLockL = estimatedFix.x + errR + 195 > mr.x + mr.w;
             drawFuiLeader(
               ctx,
-              errR * 0.72,
+              errR * (flipLockL ? -0.72 : 0.72),
               -errR * 0.72,
-              14,
+              flipLockL ? -14 : 14,
               -14,
-              152,
+              156,
               '#FFE600',
               `误差 ${computedErrorMeters.toFixed(2)}m · 按 Space 锁定`,
               '#FFE600',
-              '700 12.5px "JetBrains Mono", "Noto Sans SC", monospace'
+              GNSS_FONT_TAG
             );
           }
           ctx.restore();
@@ -1788,12 +1880,12 @@ export const eclssGame: GameModule = {
         const isHov = sat.id === hoveredSatId;
         const issue = sat.selected && (sat.terrainBlocked || sat.multipath || (sat.ionoAffected && !dualFreqEnabled));
         const satCol = issue
-          ? sat.terrainBlocked ? '#FF9F43' : '#FF3B30'
+          ? sat.terrainBlocked ? '#FF9F43' : '#FF5B52'
           : isHov
           ? '#FFE600'
           : sat.selected
           ? '#38BDF8'
-          : 'rgba(255, 255, 255, 0.42)';
+          : 'rgba(255, 255, 255, 0.56)';
 
         ctx.save();
         ctx.translate(sat.x, sat.y);
@@ -1801,51 +1893,48 @@ export const eclssGame: GameModule = {
         drawRadarTickRing(
           ctx,
           23,
-          sat.selected ? 'rgba(56, 189, 248, 0.16)' : 'rgba(255, 255, 255, 0.08)',
-          sat.selected ? 'rgba(56, 189, 248, 0.35)' : 'rgba(255, 255, 255, 0.16)',
+          sat.selected ? 'rgba(56, 189, 248, 0.18)' : 'rgba(255, 255, 255, 0.10)',
+          sat.selected ? 'rgba(56, 189, 248, 0.38)' : 'rgba(255, 255, 255, 0.18)',
           12
         );
         drawCornerBrackets(ctx, 27, 13, 5, satCol, sat.selected || isHov ? 1.4 : 1);
 
-        // Monochrome Industrial Solar Wings
         for (let wIdx = 0; wIdx < 2; wIdx++) {
           const sx = wIdx === 0 ? -22 : 8;
           ctx.fillStyle = '#12161E';
           ctx.fillRect(sx, -4.5, 14, 9);
-          ctx.strokeStyle = issue ? sat.terrainBlocked ? '#FF9F43' : '#FF3B30' : sat.selected ? 'rgba(56, 189, 248, 0.75)' : 'rgba(255, 255, 255, 0.38)';
+          ctx.strokeStyle = issue ? sat.terrainBlocked ? '#FF9F43' : '#FF5B52' : sat.selected ? 'rgba(56, 189, 248, 0.80)' : 'rgba(255, 255, 255, 0.45)';
           ctx.lineWidth = 1;
           ctx.strokeRect(sx, -4.5, 14, 9);
         }
 
-        // Chamfered Titanium BeiDou Bus
         ctx.fillStyle = '#1C212B';
         ctx.strokeStyle = satCol;
         ctx.lineWidth = 1.2;
         ctx.fillRect(-7, -7, 14, 14);
         ctx.strokeRect(-7, -7, 14, 14);
 
-        ctx.fillStyle = issue ? sat.terrainBlocked ? '#FF9F43' : '#FF3B30' : sat.selected ? '#38BDF8' : '#E2E8F0';
+        ctx.fillStyle = issue ? sat.terrainBlocked ? '#FF9F43' : '#FF5B52' : sat.selected ? '#38BDF8' : '#E2E8F0';
         ctx.beginPath();
         ctx.arc(0, 0, 2.8, 0, Math.PI * 2);
         ctx.fill();
 
-        // FUI 45° Engineering Leader Callout (auto-flips inward near edges)
-        const flipLeft = sat.x + 148 > mr.x + mr.w;
-        const flipDown = sat.y - 36 < mr.y + 18;
+        const flipLeft = sat.x + 178 > mr.x + mr.w;
+        const flipDown = sat.y - 38 < mr.y + 18;
         drawFuiLeader(
           ctx,
           flipLeft ? -18 : 18,
           flipDown ? 10 : -10,
           flipLeft ? -12 : 12,
           flipDown ? 14 : -14,
-          104,
+          120,
           satCol,
           `${sat.label} · 仰角 ${sat.elevationDeg}°`,
-          issue ? (sat.terrainBlocked ? '#FF9F43' : '#FF3B30') : '#FFFFFF',
-          '700 11.5px "JetBrains Mono", "Noto Sans SC", monospace',
-          sat.selected ? (sat.terrainBlocked ? '地形遮挡' : issue ? '信号质量待处理' : '测距跟踪中') : undefined,
-          issue ? (sat.terrainBlocked ? '#FF9F43' : '#FF3B30') : '#38BDF8',
-          '500 10px "JetBrains Mono", "Noto Sans SC", monospace'
+          issue ? (sat.terrainBlocked ? '#FF9F43' : '#FF5B52') : '#FFFFFF',
+          GNSS_FONT_TAG,
+          sat.selected ? (sat.terrainBlocked ? '地形遮挡' : issue ? '信号待处理' : '测距跟踪中') : undefined,
+          issue ? (sat.terrainBlocked ? '#FF9F43' : '#FF5B52') : '#7dd3fc',
+          GNSS_FONT_SUB
         );
 
         ctx.restore();
@@ -1853,40 +1942,14 @@ export const eclssGame: GameModule = {
 
       ctx.restore(); // end map clip
 
-      // Centered Top Skyplot Header parked cleanly above map border (zero satellite collision)
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.56)';
-      ctx.font = '600 12px "JetBrains Mono", "Noto Sans SC", monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'bottom';
-      ctx.fillText('北斗导航教学星空图 · 卫星轨迹与目标区均为模拟示意', mr.cx, mr.y - 8);
-
-      // ---- Precision Nanosecond Clock-Bias Vernier Calibration Bar ----
-      ctx.fillStyle = 'rgba(9, 11, 14, 0.78)';
-      ctx.fillRect(mr.vernierX, mr.vernierY, mr.vernierW, mr.vernierH);
-      ctx.strokeStyle = canLockNow ? '#FFE600' : 'rgba(255, 255, 255, 0.22)';
-      ctx.lineWidth = canLockNow ? 1.4 : 1;
+      // ---- Dynamic Vernier Border, Thumb & Readout ----
+      ctx.strokeStyle = canLockNow ? '#FFE600' : 'rgba(255, 255, 255, 0.28)';
+      ctx.lineWidth = canLockNow ? 1.5 : 1;
       ctx.strokeRect(mr.vernierX, mr.vernierY, mr.vernierW, mr.vernierH);
 
       const trackX = mr.vernierX + 18;
       const trackW = mr.vernierW - 36;
       const trackY = mr.vernierY + 31;
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(trackX, trackY);
-      ctx.lineTo(trackX + trackW, trackY);
-      ctx.stroke();
-
-      ctx.beginPath();
-      for (let t = -4; t <= 4; t++) {
-        const tx = trackX + ((t + 4) / 8) * trackW;
-        ctx.moveTo(tx, trackY - 4);
-        ctx.lineTo(tx, trackY + 4);
-      }
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
-
       const norm = clamp((userClockOffsetNs + 220) / 440, 0, 1);
       const thumbX = trackX + norm * trackW;
       ctx.fillStyle = canLockNow ? '#FFE600' : '#38BDF8';
@@ -1895,17 +1958,12 @@ export const eclssGame: GameModule = {
       ctx.lineWidth = 1;
       ctx.strokeRect(thumbX - 5, trackY - 7, 10, 14);
 
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
-      ctx.font = '600 12px "JetBrains Mono", "Noto Sans SC", monospace';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'top';
-      ctx.fillText('接收机钟差教学调节（拖动 / 滚轮 / A·D）', mr.vernierX + 12, mr.vernierY + 6);
-
       ctx.textAlign = 'right';
+      ctx.textBaseline = 'top';
       ctx.fillStyle = canLockNow ? '#FFE600' : '#FFFFFF';
-      ctx.font = '700 13px "JetBrains Mono", "Noto Sans SC", monospace';
+      ctx.font = GNSS_FONT_VERNIER_VAL;
       const signStr = userClockOffsetNs >= 0 ? '+' : '';
-      ctx.fillText(`补偿 ${signStr}${Math.round(userClockOffsetNs)} ns`, mr.vernierX + mr.vernierW - 12, mr.vernierY + 5);
+      ctx.fillText(`补偿 ${signStr}${Math.round(userClockOffsetNs)} ns`, mr.vernierX + mr.vernierW - 12, mr.vernierY + 4);
 
       ctx.restore();
     }
@@ -1913,23 +1971,15 @@ export const eclssGame: GameModule = {
     function drawNotes(): void {
       particles.draw(ctx);
       if (notes.length === 0) return;
+      const { width } = hi.getSize();
       ctx.save();
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'bottom';
-      ctx.font = '700 13px "JetBrains Mono", "Noto Sans SC", monospace';
       for (let i = 0; i < notes.length; i++) {
         const n = notes[i];
         const a = clamp(n.life / (n.maxLife * 0.45), 0, 1);
         ctx.globalAlpha = a;
-        const tw = ctx.measureText(n.text).width + 14;
-        ctx.strokeStyle = n.color;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(n.x - tw * 0.5, n.y + 4);
-        ctx.lineTo(n.x + tw * 0.5, n.y + 4);
-        ctx.stroke();
-        ctx.fillStyle = n.color;
-        ctx.fillText(n.text, n.x, n.y);
+        const tw = measureCachedText(ctx, GNSS_FONT_TAG, n.text) + 16;
+        const nx = clamp(n.x, tw * 0.5 + 16, width - tw * 0.5 - 16);
+        drawFuiTag(ctx, nx, n.y - 8, n.text, n.color, 'center', GNSS_FONT_TAG, 0.90, n.color);
       }
       ctx.restore();
     }
@@ -1943,14 +1993,26 @@ export const eclssGame: GameModule = {
 
     function loop(now: number): void {
       if (destroyed) return;
+      rafId = requestAnimationFrame(loop);
+      if (document.hidden) {
+        lastTs = now;
+        return;
+      }
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
-      stepSimulation(dt);
-      renderFrame();
-      rafId = requestAnimationFrame(loop);
+      if (!paused && !finished) {
+        stepSimulation(dt);
+        renderFrame();
+        needsRender = false;
+      } else if (needsRender) {
+        renderFrame();
+        needsRender = false;
+      }
     }
 
     initLevel(levelIndex);
+    hudSyncAccum = 1;
+    needsRender = true;
     rafId = requestAnimationFrame(loop);
 
     return {
@@ -1966,16 +2028,22 @@ export const eclssGame: GameModule = {
         hi.destroy();
       },
       setLevel(nextLevel: number): void {
+        hudSyncAccum = 1;
+        needsRender = true;
         initLevel(nextLevel);
       },
       restart(): void {
+        hudSyncAccum = 1;
+        needsRender = true;
         initLevel(levelIndex);
       },
       setPaused(p: boolean): void {
         paused = p;
+        needsRender = true;
       },
       setPhysicsOverlay(enabled: boolean): void {
         physicsOverlay = enabled;
+        needsRender = true;
       },
     };
   },

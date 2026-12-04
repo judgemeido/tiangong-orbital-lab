@@ -261,12 +261,14 @@ export class GameHudShell implements HudController {
       card.append(head, valEl);
 
       let barEl: HTMLElement | null = null;
+      let initialRatioInt: number | undefined = undefined;
       if (spec.ratio !== undefined) {
+        initialRatioInt = Math.round(Math.max(0, Math.min(1, spec.ratio)) * 100);
         const barTrack = document.createElement('div');
         barTrack.className = 'hud-metric-bar';
         barEl = document.createElement('div');
         barEl.className = 'hud-metric-bar-fill';
-        barEl.style.width = `${Math.round(Math.max(0, Math.min(1, spec.ratio)) * 100)}%`;
+        barEl.style.transform = `scaleX(${(initialRatioInt / 100).toFixed(2)})`;
         barTrack.appendChild(barEl);
         card.appendChild(barTrack);
       }
@@ -279,7 +281,7 @@ export class GameHudShell implements HudController {
         barEl,
         lastValue: spec.value,
         lastStatus: status,
-        lastRatio: spec.ratio,
+        lastRatio: initialRatioInt,
       });
     }
   }
@@ -303,7 +305,7 @@ export class GameHudShell implements HudController {
     if (patch.ratio !== undefined && cached.barEl) {
       const clamped = Math.round(Math.max(0, Math.min(1, patch.ratio)) * 100);
       if (clamped !== cached.lastRatio) {
-        cached.barEl.style.width = `${clamped}%`;
+        cached.barEl.style.transform = `scaleX(${(clamped / 100).toFixed(2)})`;
         cached.lastRatio = clamped;
       }
     }

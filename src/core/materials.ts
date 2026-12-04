@@ -21,7 +21,31 @@ const imageCache = new Map<BackdropId, HTMLImageElement>();
 const imageLoaded = new Set<BackdropId>();
 const glowSpriteCache = new Map<string, HTMLCanvasElement>();
 const bakedBackdropCache = new Map<string, HTMLCanvasElement>();
-const MAX_BAKED_BACKDROPS = 4;
+const MAX_BAKED_BACKDROPS = 6;
+let titaniumStripH: HTMLCanvasElement | null = null;
+let titaniumStripV: HTMLCanvasElement | null = null;
+
+function getTitaniumStrip(vertical: boolean): HTMLCanvasElement {
+  if (vertical && titaniumStripV) return titaniumStripV;
+  if (!vertical && titaniumStripH) return titaniumStripH;
+  const c = document.createElement('canvas');
+  c.width = vertical ? 64 : 1;
+  c.height = vertical ? 1 : 64;
+  const gctx = c.getContext('2d', { alpha: false })!;
+  const grad = vertical
+    ? gctx.createLinearGradient(0, 0, 64, 0)
+    : gctx.createLinearGradient(0, 0, 0, 64);
+  grad.addColorStop(0, '#9fb6d1');
+  grad.addColorStop(0.22, '#ffffff');
+  grad.addColorStop(0.5, '#b7c9de');
+  grad.addColorStop(0.85, '#3b516e');
+  grad.addColorStop(1, '#365578');
+  gctx.fillStyle = grad;
+  gctx.fillRect(0, 0, c.width, c.height);
+  if (vertical) titaniumStripV = c;
+  else titaniumStripH = c;
+  return c;
+}
 
 export function preloadAerospaceAssets(): void {
   (Object.keys(BACKDROP_PATHS) as BackdropId[]).forEach((id) => {
@@ -433,7 +457,8 @@ export function drawSunLensFlare(
 }
 
 /**
- * Lightweight cylindrical spacecraft/station module without shadowBlur, clip(), or full-rect grain passes.
+ * Lightweight cylindrical spacecraft/station module using a pre-baked 1x64 / 64x1 shading strip:
+ * Zero per-frame createLinearGradient(), zero shadowBlur, zero clip(), zero roundRect overhead.
  */
 export function drawTitaniumModule(
   ctx: CanvasRenderingContext2D,
@@ -450,28 +475,14 @@ export function drawTitaniumModule(
   }
 ): void {
   const vertical = options?.vertical ?? false;
-  const r = options?.radius ?? 8;
-
-  ctx.save();
-  const grad = vertical
-    ? ctx.createLinearGradient(x, y, x + w, y)
-    : ctx.createLinearGradient(x, y, x, y + h);
-
-  grad.addColorStop(0, '#9fb6d1');
-  grad.addColorStop(0.22, '#ffffff');
-  grad.addColorStop(0.5, '#b7c9de');
-  grad.addColorStop(0.85, '#3b516e');
-  grad.addColorStop(1, '#365578');
-
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, h, r);
-  ctx.fill();
+  const strip = getTitaniumStrip(vertical);
+  ctx.drawImage(strip, x, y, w, h);
 
   // Flat gold Kapton MLI bands without clip/pattern allocations
   if (options?.mliBands && options.mliBands.length > 0) {
     ctx.fillStyle = 'rgba(217, 148, 28, 0.78)';
-    for (const pos of options.mliBands) {
+    for (let i = 0; i < options.mliBands.length; i++) {
+      const pos = options.mliBands[i];
       if (vertical) {
         ctx.fillRect(x + 1, y + h * pos, Math.max(0, w - 2), Math.max(8, h * 0.1));
       } else {
@@ -499,10 +510,7 @@ export function drawTitaniumModule(
 
   ctx.strokeStyle = options?.rimGlow ?? 'rgba(226, 240, 255, 0.65)';
   ctx.lineWidth = 1.2;
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, h, r);
-  ctx.stroke();
-  ctx.restore();
+  ctx.strokeRect(x, y, w, h);
 }
 
 /** Lightweight optical glass viewport bezel without clip() or gradient sheen */

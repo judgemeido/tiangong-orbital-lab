@@ -3,19 +3,27 @@ import {
   ParticleSystem,
   StarfieldRenderer,
   clamp,
+  computeSafeViewport,
   dist,
   drawEarthHorizon,
+  drawFuiTag,
   drawSolarPanelRect,
   drawVectorArrow,
+  FONT_MONO_CN,
+  FUI_DASH_LONG,
+  FUI_DASH_MED,
+  FUI_DASH_NONE,
+  FUI_DASH_SHORT,
+  FUI_DASH_TETHER_A,
+  FUI_DASH_TETHER_B,
   lerp,
   setupHiDPICanvas,
 } from '../../core/canvas-utils';
 import {
   drawBakedBackdrop,
   drawTitaniumModule,
-  getMLIPattern,
 } from '../../core/materials';
-import { drawModelSprite } from '../../core/model-sprites';
+import { drawModelSprite, isModelSpriteLoaded } from '../../core/model-sprites';
 import type {
   GameHostAPI,
   GameInstance,
@@ -25,6 +33,10 @@ import type {
   MetricStatus,
   ScienceComparison,
 } from '../../core/game-interface';
+
+const EVA_FONT_ZONE = `700 13.5px ${FONT_MONO_CN}`;
+const EVA_FONT_LABEL = `700 13px ${FONT_MONO_CN}`;
+const EVA_FONT_ANCHOR = `700 12.5px ${FONT_MONO_CN}`;
 
 // ============================================================================
 // Virtual World Dimensions (mapped inside Safe Play Area: y in [120, h - 135])
@@ -201,24 +213,30 @@ function buildScienceCard(levelIndex: number, stats: {
   };
 }
 
-function closestPointOnSegment(
+function closestPointOnSegmentInto(
   px: number,
   py: number,
   x1: number,
   y1: number,
   x2: number,
-  y2: number
-): { x: number; y: number; d: number } {
+  y2: number,
+  out: { x: number; y: number; d: number }
+): void {
   const dx = x2 - x1;
   const dy = y2 - y1;
   const lenSq = dx * dx + dy * dy;
   if (lenSq < 1e-6) {
-    return { x: x1, y: y1, d: dist(px, py, x1, y1) };
+    out.x = x1;
+    out.y = y1;
+    out.d = dist(px, py, x1, y1);
+    return;
   }
   const t = clamp(((px - x1) * dx + (py - y1) * dy) / lenSq, 0, 1);
   const cx = x1 + t * dx;
   const cy = y1 + t * dy;
-  return { x: cx, y: cy, d: dist(px, py, cx, cy) };
+  out.x = cx;
+  out.y = cy;
+  out.d = dist(px, py, cx, cy);
 }
 
 export const evaMeta: GameMeta = {
@@ -247,7 +265,7 @@ export const evaMeta: GameMeta = {
     },
   ],
   controlsHint:
-    'WASD/方向键 微推移动 ｜ Space 抓扶手/长按维修 ｜ Q 制冷 / X 平衡 / E 加热 ｜ C 挂扣锚点 ｜ 鼠标可直接点击锚点或长按推进',
+    'WASD 移动 · Space 抓扶手/长按维修 · Q制冷/X平衡/E加热 · C 挂扣锚点 · 鼠标点锚点或拖动推进',
   levels: [
     {
       index: 0,
@@ -280,18 +298,23 @@ export const evaGame: GameModule = {
     let scale = 1;
     let originX = 640;
     let originY = 360;
+    let needsRender = true;
+    let hudSyncAccum = 0;
+
+    // Pre-baked static offscreen cache (solar wings + L3 trusses + hull + 56..98 handrail strokes!)
+    let staticCache: HTMLCanvasElement | null = null;
+    let staticCacheKey = '';
 
     const recomputeViewport = (w: number, h: number) => {
       viewW = w;
       viewH = h;
-      const compact = h <= 720;
-      const safeTop = compact ? 100 : 122;
-      const safeBottom = Math.max(safeTop + 180, h - (compact ? 94 : 138));
-      const safeW = Math.max(420, w - 96);
-      const safeH = Math.max(180, safeBottom - safeTop);
+      const sv = computeSafeViewport(w, h, { deckRows: 1 });
+      const safeW = Math.max(420, w - (sv.compact ? 52 : 92));
+      const safeH = Math.max(180, sv.height);
       scale = Math.min(safeW / WORLD_W, safeH / WORLD_H);
       originX = w * 0.5;
-      originY = (safeTop + safeBottom) * 0.5;
+      originY = (sv.top + sv.bottom) * 0.5;
+      needsRender = true;
     };
 
     const handle = setupHiDPICanvas(canvasHost, recomputeViewport);
@@ -306,6 +329,10 @@ export const evaGame: GameModule = {
       x: (sx - originX) / scale,
       y: (sy - originY) / scale,
     });
+
+    // Reusable handrail scratch objects (zero per-segment allocations)
+    const railPtScratch = { x: 0, y: 0, d: 0 };
+    const bestRailScratch = { x: 0, y: 0, d: Infinity };
 
     // ---- Simulation State ----
     let levelIndex = host.getLevel();
@@ -376,34 +403,61 @@ export const evaGame: GameModule = {
       host.hud.pushToast(text, tone, tag);
     };
 
-    // ---- Tactile Deck Controls ----
+    // ---- Tactile Deck Controls (dirty-checked; zero 60Hz DOM churn!) ----
     let btnCool!: HTMLButtonElement;
     let btnBalance!: HTMLButtonElement;
     let btnHeat!: HTMLButtonElement;
     let btnReclip!: HTMLButtonElement;
     let btnAction!: HTMLButtonElement;
 
-    const syncDeckButtons = () => {
+    let lastDeckThermal: ThermalMode | '' = '';
+    let lastReclipText = '';
+    let lastReclipGold = false;
+    let lastActionText = '';
+    let lastActionGold = false;
+    let lastActionActive = false;
+
+    const syncDeckButtons = (force = false) => {
       if (!btnCool) return;
-      btnCool.classList.toggle('is-active', thermalMode === 'cool');
-      btnBalance.classList.toggle('is-active', thermalMode === 'balance');
-      btnHeat.classList.toggle('is-active', thermalMode === 'heat');
-      btnHeat.classList.toggle('is-gold', thermalMode === 'heat');
+      if (force || thermalMode !== lastDeckThermal) {
+        btnCool.classList.toggle('is-active', thermalMode === 'cool');
+        btnBalance.classList.toggle('is-active', thermalMode === 'balance');
+        btnHeat.classList.toggle('is-active', thermalMode === 'heat');
+        btnHeat.classList.toggle('is-gold', thermalMode === 'heat');
+        lastDeckThermal = thermalMode;
+      }
 
       const candidate = findBestReclipAnchor();
-      btnReclip.classList.toggle('is-gold', candidate !== null);
-      btnReclip.textContent = candidate
-        ? `◈ 挂扣 ${candidate.id} (C)`
-        : '◈ 挂扣锚点 (C)';
+      const nextReclipGold = candidate !== null;
+      const nextReclipText = candidate ? `◈ 挂扣 ${candidate.id} C` : '◈ 挂扣锚点 C';
+      if (force || nextReclipGold !== lastReclipGold) {
+        btnReclip.classList.toggle('is-gold', nextReclipGold);
+        lastReclipGold = nextReclipGold;
+      }
+      if (force || nextReclipText !== lastReclipText) {
+        btnReclip.textContent = nextReclipText;
+        lastReclipText = nextReclipText;
+      }
 
       const nearNode = findRepairableNode();
-      if (nearNode) {
-        btnAction.classList.add('is-gold');
-        btnAction.textContent = '◆ 长按修复节点 (Space)';
-      } else {
-        btnAction.classList.remove('is-gold');
-        btnAction.classList.toggle('is-active', grabbingRail || deckRepairHeld);
-        btnAction.textContent = nearRailPt ? '◇ 抓稳扶手 (Space)' : '◇ 抓握 / 修复 (Space)';
+      const nextActionGold = nearNode !== null;
+      const nextActionActive = !nearNode && (grabbingRail || deckRepairHeld);
+      const nextActionText = nearNode
+        ? '◆ 长按修复 Space'
+        : nearRailPt
+          ? '◇ 抓稳扶手 Space'
+          : '◇ 抓握/修复 Space';
+      if (force || nextActionGold !== lastActionGold) {
+        btnAction.classList.toggle('is-gold', nextActionGold);
+        lastActionGold = nextActionGold;
+      }
+      if (force || nextActionActive !== lastActionActive) {
+        btnAction.classList.toggle('is-active', nextActionActive);
+        lastActionActive = nextActionActive;
+      }
+      if (force || nextActionText !== lastActionText) {
+        btnAction.textContent = nextActionText;
+        lastActionText = nextActionText;
       }
     };
 
@@ -442,28 +496,28 @@ export const evaGame: GameModule = {
       btnCool = document.createElement('button');
       btnCool.type = 'button';
       btnCool.className = 'deck-ctrl-btn';
-      btnCool.textContent = '▼ 制冷 (Q)';
+      btnCool.textContent = '▼ 制冷 Q';
       btnCool.title = '切换至液冷制冷模式，应对 +120°C 阳照区 (快捷键 Q)';
       btnCool.addEventListener('click', () => setThermalMode('cool', true));
 
       btnBalance = document.createElement('button');
       btnBalance.type = 'button';
       btnBalance.className = 'deck-ctrl-btn';
-      btnBalance.textContent = '◎ 平衡 (X)';
+      btnBalance.textContent = '◎ 平衡 X';
       btnBalance.title = '切换至常规平衡模式 (快捷键 X)';
       btnBalance.addEventListener('click', () => setThermalMode('balance', true));
 
       btnHeat = document.createElement('button');
       btnHeat.type = 'button';
       btnHeat.className = 'deck-ctrl-btn';
-      btnHeat.textContent = '▲ 加热 (E)';
+      btnHeat.textContent = '▲ 加热 E';
       btnHeat.title = '切换至电加热保温模式，应对 -100°C 阴影区 (快捷键 E)';
       btnHeat.addEventListener('click', () => setThermalMode('heat', true));
 
       btnReclip = document.createElement('button');
       btnReclip.type = 'button';
       btnReclip.className = 'deck-ctrl-btn';
-      btnReclip.textContent = '◈ 挂扣锚点 (C)';
+      btnReclip.textContent = '◈ 挂扣锚点 C';
       btnReclip.title = '将安全绳转挂至附近的舱外锚环，延长作业半径 (快捷键 C)';
       btnReclip.addEventListener('click', () => {
         attemptReclipAnchor();
@@ -472,7 +526,7 @@ export const evaGame: GameModule = {
       btnAction = document.createElement('button');
       btnAction.type = 'button';
       btnAction.className = 'deck-ctrl-btn';
-      btnAction.textContent = '◇ 抓握 / 修复 (Space)';
+      btnAction.textContent = '◇ 抓握/修复 Space';
       btnAction.title = '长按抓握附近扶手制动，或在故障节点旁长按执行维修 (快捷键 Space)';
 
       const startDeckHold = (e: Event) => {
@@ -489,7 +543,7 @@ export const evaGame: GameModule = {
       btnAction.addEventListener('pointercancel', endDeckHold);
 
       deck.append(btnCool, btnBalance, btnHeat, btnReclip, btnAction);
-      syncDeckButtons();
+      syncDeckButtons(true);
     };
 
     // ---- Helpers ----
@@ -825,7 +879,7 @@ export const evaGame: GameModule = {
 
     const onPointerDown = (e: PointerEvent) => {
       if (destroyed || paused || finished || e.button !== 0) return;
-      const rect = canvas.getBoundingClientRect();
+      const rect = handle.getRect();
       const wp = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
       pointerWorldX = wp.x;
       pointerWorldY = wp.y;
@@ -854,8 +908,8 @@ export const evaGame: GameModule = {
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (destroyed) return;
-      const rect = canvas.getBoundingClientRect();
+      if (destroyed || !pointerDown) return;
+      const rect = handle.getRect();
       const wp = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
       pointerWorldX = wp.x;
       pointerWorldY = wp.y;
@@ -901,15 +955,18 @@ export const evaGame: GameModule = {
         );
       }
 
-      // 3. Nearest handrail detection
-      let bestRail: { x: number; y: number; d: number } | null = null;
-      for (const seg of cfg.handrails) {
-        const pt = closestPointOnSegment(astroX, astroY, seg.x1, seg.y1, seg.x2, seg.y2);
-        if (!bestRail || pt.d < bestRail.d) {
-          bestRail = pt;
+      // 3. Nearest handrail detection (zero per-segment object allocations)
+      bestRailScratch.d = Infinity;
+      for (let i = 0; i < cfg.handrails.length; i++) {
+        const seg = cfg.handrails[i];
+        closestPointOnSegmentInto(astroX, astroY, seg.x1, seg.y1, seg.x2, seg.y2, railPtScratch);
+        if (railPtScratch.d < bestRailScratch.d) {
+          bestRailScratch.x = railPtScratch.x;
+          bestRailScratch.y = railPtScratch.y;
+          bestRailScratch.d = railPtScratch.d;
         }
       }
-      nearRailPt = bestRail && bestRail.d <= 36 ? bestRail : null;
+      nearRailPt = bestRailScratch.d <= 36 ? bestRailScratch : null;
 
       // 4. Directional input (Keyboard + optional mouse thrust)
       let inX = 0;
@@ -1194,7 +1251,10 @@ export const evaGame: GameModule = {
       }
 
       // 10. Check Mission Completion (all repaired + reached Airlock Hatch)
-      const repairedCount = nodes.filter((n) => n.repaired).length;
+      let repairedCount = 0;
+      for (let i = 0; i < nodes.length; i++) {
+        if (nodes[i].repaired) repairedCount++;
+      }
       if (repairedCount === nodes.length) {
         const dAirlock = dist(astroX, astroY, cfg.airlock.x, cfg.airlock.y);
         if (dAirlock <= 48) {
@@ -1206,45 +1266,191 @@ export const evaGame: GameModule = {
 
       particles.update(dt);
 
-      // 11. Event-driven HUD telemetry updates
-      const o2Ratio = oxygen / maxOxygen;
-      const o2Status: MetricStatus = o2Ratio > 0.4 ? 'nominal' : o2Ratio > 0.2 ? 'caution' : 'critical';
-      host.hud.updateMetric('o2', {
-        value: `${Math.round(o2Ratio * 100)}% · ${Math.ceil(oxygen)}s`,
-        ratio: o2Ratio,
-        status: o2Status,
-      });
+      // 11. Throttled event-driven HUD telemetry updates (~10Hz)
+      hudSyncAccum += dt;
+      if (hudSyncAccum >= 0.09) {
+        hudSyncAccum = 0;
+        const o2Ratio = oxygen / maxOxygen;
+        const o2Status: MetricStatus = o2Ratio > 0.4 ? 'nominal' : o2Ratio > 0.2 ? 'caution' : 'critical';
+        host.hud.updateMetric('o2', {
+          value: `${Math.round(o2Ratio * 100)}% · ${Math.ceil(oxygen)}s`,
+          ratio: o2Ratio,
+          status: o2Status,
+        });
 
-      const tempStatus: MetricStatus =
-        suitTemp >= 16 && suitTemp <= 28
-          ? 'nominal'
-          : suitTemp >= 10 && suitTemp <= 35
-            ? 'caution'
-            : 'critical';
-      host.hud.updateMetric('temp', {
-        value: `${suitTemp.toFixed(1)}°C (外 ${ambientTemp >= 0 ? '+' : ''}${Math.round(ambientTemp)}°C)`,
-        ratio: clamp((suitTemp - 5) / 37, 0, 1),
-        status: tempStatus,
-      });
+        const tempStatus: MetricStatus =
+          suitTemp >= 16 && suitTemp <= 28
+            ? 'nominal'
+            : suitTemp >= 10 && suitTemp <= 35
+              ? 'caution'
+              : 'critical';
+        host.hud.updateMetric('temp', {
+          value: `${suitTemp.toFixed(1)}° / 外${ambientTemp >= 0 ? '+' : ''}${Math.round(ambientTemp)}°`,
+          ratio: clamp((suitTemp - 5) / 37, 0, 1),
+          status: tempStatus,
+        });
 
-      const tMeters = (tDist / PX_PER_METER).toFixed(1);
-      const tMaxMeters = (anchor.maxLen / PX_PER_METER).toFixed(0);
-      host.hud.updateMetric('tether', {
-        value: `${tMeters}/${tMaxMeters}m · ${activeAnchorId}`,
-        ratio: clamp(tetherRatio, 0, 1),
-        status: tetherRatio > 0.94 ? 'caution' : 'info',
-      });
+        const tMeters = (tDist / PX_PER_METER).toFixed(1);
+        const tMaxMeters = (anchor.maxLen / PX_PER_METER).toFixed(0);
+        host.hud.updateMetric('tether', {
+          value: `${tMeters}/${tMaxMeters}m · ${activeAnchorId}`,
+          ratio: clamp(tetherRatio, 0, 1),
+          status: tetherRatio > 0.94 ? 'caution' : 'info',
+        });
 
-      host.hud.updateMetric('tasks', {
-        value:
-          repairedCount === nodes.length
-            ? '返航气闸舱门!'
-            : `${repairedCount} / ${nodes.length} 节点`,
-        ratio: repairedCount / Math.max(1, nodes.length),
-        status: repairedCount === nodes.length ? 'nominal' : 'info',
-      });
+        host.hud.updateMetric('tasks', {
+          value:
+            repairedCount === nodes.length
+              ? '返航气闸舱门!'
+              : `${repairedCount} / ${nodes.length} 节点`,
+          ratio: repairedCount / Math.max(1, nodes.length),
+          status: repairedCount === nodes.length ? 'nominal' : 'info',
+        });
 
-      syncDeckButtons();
+        syncDeckButtons();
+      }
+    };
+
+    // ---- Pre-baked Static Station Hull + Solar Wings + L3 Trusses + Handrails Cache ----
+    const ensureStaticSceneCache = (): HTMLCanvasElement => {
+      const dpr = handle.getDpr();
+      const spritesReady = (isModelSpriteLoaded('eva-station-hull') ? 2 : 0) + (isModelSpriteLoaded('solar-wing') ? 1 : 0);
+      const key = `${viewW}x${viewH}_${dpr}_${levelIndex}_${spritesReady}`;
+      if (staticCache && staticCacheKey === key) return staticCache;
+
+      const c = staticCache ?? document.createElement('canvas');
+      c.width = Math.ceil(viewW * dpr);
+      c.height = Math.ceil(viewH * dpr);
+      const g = c.getContext('2d')!;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, viewW, viewH);
+
+      g.save();
+      g.translate(originX, originY);
+      g.scale(scale, scale);
+
+      // Background recessed Solar Wings
+      g.globalAlpha = 0.52;
+      drawSolarPanelRect(g, -185, -162, 72, 108, cfg.terminatorMode === 'mild' ? 0.92 : 0.88);
+      drawSolarPanelRect(g, -185, 58, 72, 104, cfg.terminatorMode === 'mild' ? 0.85 : 0.75);
+      drawSolarPanelRect(g, 210, -158, 66, 104, cfg.terminatorMode === 'mild' ? 0.85 : 0.34);
+      drawSolarPanelRect(g, 210, 56, 66, 102, cfg.terminatorMode === 'mild' ? 0.8 : 0.28);
+      g.globalAlpha = 1;
+
+      // Level 3 Trusses (batched cross-bracing)
+      if (cfg.hasTrusses) {
+        const drawTrussGirder = (x: number, y: number, w: number, h: number) => {
+          g.strokeStyle = '#94a3b8';
+          g.lineWidth = 3.2;
+          g.strokeRect(x, y, w, h);
+
+          g.strokeStyle = 'rgba(203, 213, 225, 0.55)';
+          g.lineWidth = 1.5;
+          g.beginPath();
+          for (let tx = x; tx < x + w - 18; tx += 34) {
+            g.moveTo(tx, y);
+            g.lineTo(tx + 34, y + h);
+            g.moveTo(tx + 34, y);
+            g.lineTo(tx, y + h);
+          }
+          g.stroke();
+        };
+
+        drawTrussGirder(-142, -132, 412, 18);
+        drawTitaniumModule(g, -123, -114, 6, 70, { vertical: true, radius: 2, rivets: false });
+        drawTitaniumModule(g, 117, -114, 6, 70, { vertical: true, radius: 2, rivets: false });
+
+        drawTrussGirder(-44, 114, 338, 18);
+        drawTitaniumModule(g, 89, 48, 6, 66, { vertical: true, radius: 2, rivets: false });
+        drawTitaniumModule(g, 252, 48, 6, 66, { vertical: true, radius: 2, rivets: false });
+      }
+
+      // 3D Pressurized Station Module Hull Segments
+      const hullSeg1 = drawModelSprite(g, 'eva-station-hull', -412, -48, 276, 98);
+      const hullSeg2 = drawModelSprite(g, 'eva-station-hull', -138, -48, 276, 98, { flipX: true });
+      const hullSeg3 = drawModelSprite(g, 'eva-station-hull', 136, -48, 276, 98);
+
+      if (hullSeg1 && hullSeg2 && hullSeg3) {
+        drawTitaniumModule(g, -149, -35, 24, 72, {
+          radius: 4,
+          mliBands: [0.28],
+          rivets: false,
+          rimGlow: 'rgba(186, 230, 253, 0.72)',
+        });
+        drawTitaniumModule(g, 126, -35, 22, 72, {
+          radius: 4,
+          mliBands: [0.3],
+          rivets: false,
+          rimGlow: 'rgba(186, 230, 253, 0.72)',
+        });
+      } else {
+        drawTitaniumModule(g, -412, -36, 164, 78, { radius: 12, mliBands: [0.07], rivets: true, rimGlow: 'rgba(226, 242, 255, 0.78)' });
+        drawTitaniumModule(g, -248, -44, 412, 92, { radius: 10, mliBands: [0.03, 0.45, 0.88], rivets: true, rimGlow: 'rgba(241, 248, 255, 0.84)' });
+        drawTitaniumModule(g, 164, -38, 248, 82, { radius: 10, mliBands: [0.16, 0.78], rivets: true, rimGlow: 'rgba(226, 242, 255, 0.78)' });
+      }
+
+      // Static Handrails baked once (replaces 56..98 per-frame stroke calls!)
+      g.lineCap = 'round';
+      for (const seg of cfg.handrails) {
+        const isHoriz = Math.abs(seg.y2 - seg.y1) < Math.abs(seg.x2 - seg.x1);
+        g.strokeStyle = '#475569';
+        g.lineWidth = 3.2;
+        g.beginPath();
+        g.moveTo(seg.x1, seg.y1);
+        g.lineTo(seg.x1, seg.y1 + (seg.y1 < 0 ? 10 : -10));
+        g.moveTo(seg.x2, seg.y2);
+        g.lineTo(seg.x2, seg.y2 + (seg.y2 < 0 ? 10 : -10));
+        g.stroke();
+
+        g.strokeStyle = '#cbd5e1';
+        g.lineWidth = 1.2;
+        g.beginPath();
+        g.moveTo(seg.x1 - 0.6, seg.y1);
+        g.lineTo(seg.x1 - 0.6, seg.y1 + (seg.y1 < 0 ? 10 : -10));
+        g.moveTo(seg.x2 - 0.6, seg.y2);
+        g.lineTo(seg.x2 - 0.6, seg.y2 + (seg.y2 < 0 ? 10 : -10));
+        g.stroke();
+
+        g.strokeStyle = 'rgba(4, 10, 22, 0.55)';
+        g.lineWidth = 6.2;
+        g.beginPath();
+        g.moveTo(seg.x1, seg.y1 + 1.8);
+        g.lineTo(seg.x2, seg.y2 + 1.8);
+        g.stroke();
+
+        g.strokeStyle = 'rgba(250, 204, 21, 0.22)';
+        g.lineWidth = 8.5;
+        g.beginPath();
+        g.moveTo(seg.x1, seg.y1);
+        g.lineTo(seg.x2, seg.y2);
+        g.stroke();
+
+        g.strokeStyle = '#a16207';
+        g.lineWidth = 4.4;
+        g.beginPath();
+        g.moveTo(seg.x1, seg.y1 + (isHoriz ? 0.7 : 0));
+        g.lineTo(seg.x2, seg.y2 + (isHoriz ? 0.7 : 0));
+        g.stroke();
+
+        g.strokeStyle = '#facc15';
+        g.lineWidth = 3.0;
+        g.beginPath();
+        g.moveTo(seg.x1, seg.y1);
+        g.lineTo(seg.x2, seg.y2);
+        g.stroke();
+
+        g.strokeStyle = '#fef9c3';
+        g.lineWidth = 1.1;
+        g.beginPath();
+        g.moveTo(seg.x1 + (isHoriz ? 0 : -0.8), seg.y1 + (isHoriz ? -1.0 : 0));
+        g.lineTo(seg.x2 + (isHoriz ? 0 : -0.8), seg.y2 + (isHoriz ? -1.0 : 0));
+        g.stroke();
+      }
+
+      g.restore();
+      staticCache = c;
+      staticCacheKey = key;
+      return c;
     };
 
     // ---- Rendering ----
@@ -1255,7 +1461,6 @@ export const evaGame: GameModule = {
         return;
       }
 
-      // Bright +120°C Sunlight Zone (left) & Deep -100°C Shadow Zone (right), flat fills (zero gradients/lighter)
       const leftW = Math.max(0, terminatorX + WORLD_W * 0.7);
       if (leftW > 0) {
         ctx.fillStyle = 'rgba(253, 224, 71, 0.065)';
@@ -1268,111 +1473,28 @@ export const evaGame: GameModule = {
       ctx.save();
       ctx.strokeStyle = 'rgba(226, 240, 255, 0.72)';
       ctx.lineWidth = 1.6;
-      ctx.setLineDash([7, 6]);
+      ctx.setLineDash(FUI_DASH_LONG);
       ctx.beginPath();
       ctx.moveTo(terminatorX, -172);
       ctx.lineTo(terminatorX, 168);
       ctx.stroke();
-      ctx.setLineDash([]);
+      ctx.setLineDash(FUI_DASH_NONE);
 
-      // Zone headers
-      ctx.font = '700 15px "JetBrains Mono", "Noto Sans SC", monospace';
-      ctx.textAlign = 'right';
-      ctx.fillStyle = '#fde047';
-      ctx.fillText('◈ 阳照区 +120°C', terminatorX - 14, -152);
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#7dd3fc';
-      ctx.fillText('◐ 阴影区 -100°C', terminatorX + 14, -152);
+      // Zone headers clamped cleanly inside center gap (never slide behind Top-Left/Top-Right HUD or collide with R1!)
+      const hdrX = clamp(terminatorX, -155, 155);
+      drawFuiTag(ctx, hdrX - 10, -172, '◈ 阳照区 +120°C', '#fde047', 'right', EVA_FONT_ZONE, 0.88, '#fde047');
+      drawFuiTag(ctx, hdrX + 10, -172, '◐ 阴影区 -100°C', '#7dd3fc', 'left', EVA_FONT_ZONE, 0.88, '#38bdf8');
       ctx.restore();
     };
 
-    const drawStationHull = () => {
-      ctx.save();
-      const mli = getMLIPattern(ctx);
-
-      // Background recessed Solar Wings for Tiangong silhouette depth
-      ctx.globalAlpha = 0.5;
-      drawSolarPanelRect(ctx, -185, -162, 72, 108, cfg.terminatorMode === 'mild' ? 0.92 : 0.88);
-      drawSolarPanelRect(ctx, -185, 58, 72, 104, cfg.terminatorMode === 'mild' ? 0.85 : 0.75);
-      drawSolarPanelRect(ctx, 210, -158, 66, 104, cfg.terminatorMode === 'mild' ? 0.85 : 0.34);
-      drawSolarPanelRect(ctx, 210, 56, 66, 102, cfg.terminatorMode === 'mild' ? 0.8 : 0.28);
-      ctx.globalAlpha = 1;
-
-      // Optional Level 3 Upper & Lower Exposed Metallic Truss Frames
-      if (cfg.hasTrusses) {
-        const drawTrussGirder = (x: number, y: number, w: number, h: number) => {
-          ctx.strokeStyle = '#94a3b8';
-          ctx.lineWidth = 3.2;
-          ctx.strokeRect(x, y, w, h);
-
-          ctx.strokeStyle = 'rgba(203, 213, 225, 0.55)';
-          ctx.lineWidth = 1.5;
-          for (let tx = x; tx < x + w - 18; tx += 34) {
-            ctx.beginPath();
-            ctx.moveTo(tx, y);
-            ctx.lineTo(tx + 34, y + h);
-            ctx.moveTo(tx + 34, y);
-            ctx.lineTo(tx, y + h);
-            ctx.stroke();
-          }
-        };
-
-        drawTrussGirder(-142, -132, 412, 18);
-        drawTitaniumModule(ctx, -123, -114, 6, 70, { vertical: true, radius: 2, rivets: false });
-        drawTitaniumModule(ctx, 117, -114, 6, 70, { vertical: true, radius: 2, rivets: false });
-
-        drawTrussGirder(-44, 114, 338, 18);
-        drawTitaniumModule(ctx, 89, 48, 6, 66, { vertical: true, radius: 2, rivets: false });
-        drawTitaniumModule(ctx, 252, 48, 6, 66, { vertical: true, radius: 2, rivets: false });
+    const drawAirlockAndRailGrip = () => {
+      let allRepaired = true;
+      for (let i = 0; i < nodes.length; i++) {
+        if (!nodes[i].repaired) {
+          allRepaired = false;
+          break;
+        }
       }
-
-      // 3D Studio-Rendered Pressurized Station Module Hull Segments (preserving exact 960:342 ratio)
-      const hullSeg1 = drawModelSprite(ctx, 'eva-station-hull', -412, -48, 276, 98);
-      const hullSeg2 = drawModelSprite(ctx, 'eva-station-hull', -138, -48, 276, 98, {
-        flipX: true,
-      });
-      const hullSeg3 = drawModelSprite(ctx, 'eva-station-hull', 136, -48, 276, 98);
-
-      // Machined titanium bulkhead coupler collars joining hull segments seamlessly
-      if (hullSeg1 && hullSeg2 && hullSeg3) {
-        drawTitaniumModule(ctx, -149, -35, 24, 72, {
-          radius: 4,
-          mliBands: [0.28],
-          rivets: false,
-          rimGlow: 'rgba(186, 230, 253, 0.72)',
-        });
-        drawTitaniumModule(ctx, 126, -35, 22, 72, {
-          radius: 4,
-          mliBands: [0.3],
-          rivets: false,
-          rimGlow: 'rgba(186, 230, 253, 0.72)',
-        });
-      }
-
-      if (!hullSeg1 || !hullSeg2 || !hullSeg3) {
-        drawTitaniumModule(ctx, -412, -36, 164, 78, {
-          radius: 12,
-          mliBands: [0.07],
-          rivets: true,
-          rimGlow: 'rgba(226, 242, 255, 0.78)',
-        });
-        drawTitaniumModule(ctx, -248, -44, 412, 92, {
-          radius: 10,
-          mliBands: [0.03, 0.45, 0.88],
-          rivets: true,
-          rimGlow: 'rgba(241, 248, 255, 0.84)',
-        });
-        drawTitaniumModule(ctx, 164, -38, 248, 82, {
-          radius: 10,
-          mliBands: [0.16, 0.78],
-          rivets: true,
-          rimGlow: 'rgba(226, 242, 255, 0.78)',
-        });
-      }
-      void mli;
-
-      // Airlock Hatch Beacon
-      const allRepaired = nodes.every((n) => n.repaired);
       const ax = cfg.airlock.x;
       const ay = cfg.airlock.y;
       const strobeCol = allRepaired ? '#4ade80' : '#38bdf8';
@@ -1383,107 +1505,43 @@ export const evaGame: GameModule = {
         rimGlow: strobeCol,
       });
       ctx.fillStyle = allRepaired ? 'rgba(34, 197, 94, 0.56)' : 'rgba(14, 165, 233, 0.46)';
-      ctx.beginPath();
-      ctx.roundRect(ax - 17, ay - 5, 34, 12, 3.5);
-      ctx.fill();
+      ctx.fillRect(ax - 17, ay - 5, 34, 12);
 
-      // Twin status strobe LEDs on hatch corners
       ctx.fillStyle = strobeCol;
       ctx.beginPath();
       ctx.arc(ax - 21, ay, 2.2, 0, Math.PI * 2);
       ctx.arc(ax + 21, ay, 2.2, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
-      ctx.fillStyle = allRepaired ? '#4ade80' : '#7dd3fc';
-      ctx.textAlign = 'center';
-      ctx.fillText(allRepaired ? '✓ 返航气闸舱门' : '气闸舱门', ax, ay - 20);
-
-      ctx.restore();
-    };
-
-    const drawHandrails = () => {
-      ctx.save();
-      for (const seg of cfg.handrails) {
-        const isHoriz = Math.abs(seg.y2 - seg.y1) < Math.abs(seg.x2 - seg.x1);
-
-        // Machined titanium standoff brackets with highlight edge
-        ctx.strokeStyle = '#475569';
-        ctx.lineWidth = 3.2;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(seg.x1, seg.y1);
-        ctx.lineTo(seg.x1, seg.y1 + (seg.y1 < 0 ? 10 : -10));
-        ctx.moveTo(seg.x2, seg.y2);
-        ctx.lineTo(seg.x2, seg.y2 + (seg.y2 < 0 ? 10 : -10));
-        ctx.stroke();
-
-        ctx.strokeStyle = '#cbd5e1';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.moveTo(seg.x1 - 0.6, seg.y1);
-        ctx.lineTo(seg.x1 - 0.6, seg.y1 + (seg.y1 < 0 ? 10 : -10));
-        ctx.moveTo(seg.x2 - 0.6, seg.y2);
-        ctx.lineTo(seg.x2 - 0.6, seg.y2 + (seg.y2 < 0 ? 10 : -10));
-        ctx.stroke();
-
-        // Ambient cast shadow behind rail
-        ctx.strokeStyle = 'rgba(4, 10, 22, 0.55)';
-        ctx.lineWidth = 6.2;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(seg.x1, seg.y1 + 1.8);
-        ctx.lineTo(seg.x2, seg.y2 + 1.8);
-        ctx.stroke();
-
-        // Subtle warm golden aura halo
-        ctx.strokeStyle = 'rgba(250, 204, 21, 0.22)';
-        ctx.lineWidth = 8.5;
-        ctx.beginPath();
-        ctx.moveTo(seg.x1, seg.y1);
-        ctx.lineTo(seg.x2, seg.y2);
-        ctx.stroke();
-
-        // Beveled anodized gold EVA tubular rail (shadow underside -> gold body -> top specular ridge)
-        ctx.strokeStyle = '#a16207';
-        ctx.lineWidth = 4.4;
-        ctx.beginPath();
-        ctx.moveTo(seg.x1, seg.y1 + (isHoriz ? 0.7 : 0));
-        ctx.lineTo(seg.x2, seg.y2 + (isHoriz ? 0.7 : 0));
-        ctx.stroke();
-
-        ctx.strokeStyle = '#facc15';
-        ctx.lineWidth = 3.0;
-        ctx.beginPath();
-        ctx.moveTo(seg.x1, seg.y1);
-        ctx.lineTo(seg.x2, seg.y2);
-        ctx.stroke();
-
-        ctx.strokeStyle = '#fef9c3';
-        ctx.lineWidth = 1.1;
-        ctx.beginPath();
-        ctx.moveTo(seg.x1 + (isHoriz ? 0 : -0.8), seg.y1 + (isHoriz ? -1.0 : 0));
-        ctx.lineTo(seg.x2 + (isHoriz ? 0 : -0.8), seg.y2 + (isHoriz ? -1.0 : 0));
-        ctx.stroke();
-      }
+      // Drawn BELOW hatch so it NEVER overlaps Anchor A0 above the hull!
+      drawFuiTag(
+        ctx,
+        ax,
+        ay + 24,
+        allRepaired ? '✓ 返航气闸舱门' : '气闸舱门',
+        allRepaired ? '#4ade80' : '#7dd3fc',
+        'center',
+        EVA_FONT_LABEL,
+        0.88,
+        strobeCol
+      );
 
       // Highlight nearest handrail grip indicator
       if (nearRailPt && !repairingNodeId) {
         ctx.strokeStyle = grabbingRail ? '#22c55e' : 'rgba(56, 189, 248, 0.78)';
         ctx.lineWidth = grabbingRail ? 2.4 : 1.5;
-        ctx.setLineDash(grabbingRail ? [] : [4, 4]);
+        ctx.setLineDash(grabbingRail ? FUI_DASH_NONE : FUI_DASH_SHORT);
         ctx.beginPath();
         ctx.moveTo(astroX, astroY);
         ctx.lineTo(nearRailPt.x, nearRailPt.y);
         ctx.stroke();
-        ctx.setLineDash([]);
+        ctx.setLineDash(FUI_DASH_NONE);
 
         ctx.fillStyle = grabbingRail ? '#86efac' : '#7dd3fc';
         ctx.beginPath();
         ctx.arc(nearRailPt.x, nearRailPt.y, 4.2, 0, Math.PI * 2);
         ctx.fill();
       }
-      ctx.restore();
     };
 
     const drawAnchorsAndTether = () => {
@@ -1491,10 +1549,11 @@ export const evaGame: GameModule = {
       const candidate = findBestReclipAnchor();
 
       ctx.save();
-      // Draw Anchor Rings (flat metallic ring, zero gradients/additive glow)
       for (const a of cfg.anchors) {
         const isActive = a.id === activeAnchorId;
         const isCand = candidate?.id === a.id;
+        // Place lower anchor labels below ring (clear of metallic hull) and upper A1 clear of nearby R1
+        const labelOffsetY = a.y >= 0 ? 22 : a.id === 'A1' && levelIndex < 2 ? 22 : -22;
 
         if (isCand) {
           const p = 0.5 + 0.5 * Math.sin(simTime * 7);
@@ -1504,10 +1563,17 @@ export const evaGame: GameModule = {
           ctx.arc(a.x, a.y, 14 + p * 6, 0, Math.PI * 2);
           ctx.stroke();
 
-          ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
-          ctx.fillStyle = '#7dd3fc';
-          ctx.textAlign = 'center';
-          ctx.fillText(`[C] 转挂 ${a.id}`, a.x, a.y - 24);
+          drawFuiTag(
+            ctx,
+            a.x,
+            a.y + labelOffsetY,
+            `[C] 转挂 ${a.id}`,
+            '#7dd3fc',
+            'center',
+            EVA_FONT_LABEL,
+            0.88,
+            '#38bdf8'
+          );
         }
 
         ctx.fillStyle = isActive ? '#16a34a' : isCand ? '#0284c7' : '#334155';
@@ -1524,10 +1590,16 @@ export const evaGame: GameModule = {
         ctx.fill();
 
         if (!isCand) {
-          ctx.font = '700 13px "JetBrains Mono", monospace';
-          ctx.fillStyle = isActive ? '#86efac' : '#cbd5e1';
-          ctx.textAlign = 'center';
-          ctx.fillText(a.id, a.x, a.y + (a.y < 0 ? -15 : 22));
+          drawFuiTag(
+            ctx,
+            a.x,
+            a.y + labelOffsetY,
+            a.id,
+            isActive ? '#86efac' : '#e2ecf8',
+            'center',
+            EVA_FONT_ANCHOR,
+            0.84
+          );
         }
       }
 
@@ -1544,10 +1616,8 @@ export const evaGame: GameModule = {
       const tautColor =
         tetherRatio > 0.96 ? '#ef4444' : tetherRatio > 0.82 ? '#f59e0b' : '#eab308';
 
-      // Tension warning collar when cable approaches max radius
       if (tetherRatio > 0.82) {
-        const tRgb = tetherRatio > 0.96 ? '239, 68, 68' : '245, 158, 11';
-        ctx.strokeStyle = `rgba(${tRgb}, 0.28)`;
+        ctx.strokeStyle = tetherRatio > 0.96 ? 'rgba(239, 68, 68, 0.28)' : 'rgba(245, 158, 11, 0.28)';
         ctx.lineWidth = 7;
         ctx.beginPath();
         ctx.moveTo(active.x, active.y);
@@ -1555,7 +1625,6 @@ export const evaGame: GameModule = {
         ctx.stroke();
       }
 
-      // Deep shadow backing
       ctx.strokeStyle = 'rgba(2, 6, 16, 0.62)';
       ctx.lineWidth = 4.6;
       ctx.lineCap = 'round';
@@ -1564,7 +1633,6 @@ export const evaGame: GameModule = {
       ctx.quadraticCurveTo(cpx, cpy + 1.2, astroX, astroY + 5);
       ctx.stroke();
 
-      // Braided aerospace steel-core base
       ctx.strokeStyle = '#cbd5e1';
       ctx.lineWidth = 2.8;
       ctx.beginPath();
@@ -1572,26 +1640,24 @@ export const evaGame: GameModule = {
       ctx.quadraticCurveTo(cpx, cpy, astroX, astroY + 4);
       ctx.stroke();
 
-      // Interleaved gold/tension braided Kevlar strand
       ctx.strokeStyle = tautColor;
       ctx.lineWidth = 2.4;
-      ctx.setLineDash([4.5, 3.5]);
+      ctx.setLineDash(FUI_DASH_TETHER_A);
       ctx.lineDashOffset = 0;
       ctx.beginPath();
       ctx.moveTo(active.x, active.y);
       ctx.quadraticCurveTo(cpx, cpy, astroX, astroY + 4);
       ctx.stroke();
 
-      // Counter-phase fine specular metallic fiber glint
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
       ctx.lineWidth = 0.95;
-      ctx.setLineDash([2.5, 5.5]);
+      ctx.setLineDash(FUI_DASH_TETHER_B);
       ctx.lineDashOffset = -3.2;
       ctx.beginPath();
       ctx.moveTo(active.x, active.y - 0.5);
       ctx.quadraticCurveTo(cpx, cpy - 0.5, astroX, astroY + 3.5);
       ctx.stroke();
-      ctx.setLineDash([]);
+      ctx.setLineDash(FUI_DASH_NONE);
       ctx.lineDashOffset = 0;
 
       ctx.restore();
@@ -1604,18 +1670,14 @@ export const evaGame: GameModule = {
         const arcFlicker = 0.5 + 0.5 * Math.sin(simTime * 27 + n.x * 1.7);
         const isNear = !n.repaired && dist(astroX, astroY, n.x, n.y) < 58;
 
-        // Brushed titanium recessed equipment housing
         drawTitaniumModule(ctx, n.x - 15, n.y - 13, 30, 26, {
           radius: 4.5,
           rivets: false,
           rimGlow: n.repaired ? '#22c55e' : isNear ? '#38bdf8' : '#f59e0b',
         });
-        ctx.fillStyle = n.repaired ? 'rgba(6, 78, 59, 0.82)' : 'rgba(12, 20, 38, 0.9)';
-        ctx.beginPath();
-        ctx.roundRect(n.x - 11, n.y - 9, 22, 18, 3);
-        ctx.fill();
+        ctx.fillStyle = n.repaired ? 'rgba(6, 78, 59, 0.86)' : 'rgba(12, 20, 38, 0.92)';
+        ctx.fillRect(n.x - 11, n.y - 9, 22, 18);
 
-        // Inner Status Icon or live electric fault arc
         if (n.repaired) {
           ctx.strokeStyle = '#4ade80';
           ctx.lineWidth = 2.6;
@@ -1642,32 +1704,21 @@ export const evaGame: GameModule = {
           ctx.stroke();
         }
 
-        // Repair progress ring
         if (!n.repaired && n.progress > 0) {
           ctx.strokeStyle = '#22d3ee';
           ctx.lineWidth = 3.6;
           ctx.lineCap = 'round';
           ctx.beginPath();
-          ctx.arc(
-            n.x,
-            n.y,
-            22,
-            -Math.PI / 2,
-            -Math.PI / 2 + Math.PI * 2 * n.progress
-          );
+          ctx.arc(n.x, n.y, 22, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * n.progress);
           ctx.stroke();
         }
 
-        // Label
-        ctx.font = '700 14px "JetBrains Mono", "Noto Sans SC", monospace';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = n.repaired ? '#86efac' : isNear ? '#7dd3fc' : '#fde68a';
-        const labelY = n.y < 0 ? n.y - 29 : n.y + 38;
-        ctx.fillText(
-          n.repaired ? `✓ ${n.label}` : isNear ? `[长按 Space] ${n.label}` : `△ ${n.label}`,
-          n.x,
-          labelY
-        );
+        // Crisp FUI backing plate, clamped horizontally to avoid clipping off right edge or colliding with A4
+        const labelX = clamp(n.x, -WORLD_W * 0.41, WORLD_W * 0.37);
+        const labelY = n.y < 0 ? n.y - 28 : n.y + 34;
+        const labelColor = n.repaired ? '#86efac' : isNear ? '#7dd3fc' : '#fde68a';
+        const labelText = n.repaired ? `✓ ${n.label}` : isNear ? `[长按 Space] ${n.label}` : `△ ${n.label}`;
+        drawFuiTag(ctx, labelX, labelY, labelText, labelColor, 'center', EVA_FONT_LABEL, 0.88, labelColor);
       }
       ctx.restore();
     };
@@ -1691,16 +1742,14 @@ export const evaGame: GameModule = {
       const active = getActiveAnchor();
 
       ctx.save();
-      // 1. Active Tether Max Radius Circle
       ctx.strokeStyle =
         tetherRatio > 0.92 ? 'rgba(239, 68, 68, 0.7)' : 'rgba(34, 211, 238, 0.42)';
       ctx.lineWidth = 1.5;
-      ctx.setLineDash([6, 5]);
+      ctx.setLineDash(FUI_DASH_MED);
       ctx.beginPath();
       ctx.arc(active.x, active.y, active.maxLen, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Nearby candidate anchor reach preview
       const cand = findBestReclipAnchor();
       if (cand) {
         ctx.strokeStyle = 'rgba(125, 211, 252, 0.28)';
@@ -1709,9 +1758,8 @@ export const evaGame: GameModule = {
         ctx.arc(cand.x, cand.y, cand.maxLen, 0, Math.PI * 2);
         ctx.stroke();
       }
-      ctx.setLineDash([]);
+      ctx.setLineDash(FUI_DASH_NONE);
 
-      // 2. Astronaut Velocity Vector
       const spd = Math.hypot(astroVx, astroVy);
       if (spd > 6) {
         drawVectorArrow(
@@ -1726,7 +1774,6 @@ export const evaGame: GameModule = {
         );
       }
 
-      // 3. Tether Tension Force Vector when taut
       if (tetherTensionN > 5) {
         const fScale = 0.35;
         drawVectorArrow(
@@ -1741,32 +1788,33 @@ export const evaGame: GameModule = {
         );
       }
 
-      // 4. Thermal Radiation Heat-Flux Arrows
       if (cfg.terminatorMode !== 'mild') {
-        const sunX = clamp(terminatorX - 135, -390, 320);
+        const sunX = clamp(terminatorX - 135, -320, 180);
         for (let i = 0; i < 3; i++) {
-          const rx = sunX - 50 + i * 50;
+          const rx = sunX - 48 + i * 48;
           drawVectorArrow(
             ctx,
-            rx - 18,
-            -145,
+            rx - 16,
+            -140,
             rx + 4,
             -102,
-            'rgba(251, 191, 36, 0.75)',
+            '#fbbf24',
             i === 1 ? 'q_sun +1361 W/m²' : undefined,
-            1.6
+            1.6,
+            EVA_FONT_LABEL
           );
         }
-        const coldX = clamp(terminatorX + 125, -240, 380);
+        const coldX = clamp(terminatorX + 115, -180, 240);
         drawVectorArrow(
           ctx,
           coldX,
-          -104,
+          -102,
           coldX,
-          -144,
-          'rgba(125, 211, 252, 0.75)',
-          'IR 辐射散热 (-100°C)',
-          1.6
+          -140,
+          '#7dd3fc',
+          'IR 散热 (-100°C)',
+          1.6,
+          EVA_FONT_LABEL
         );
       }
 
@@ -1788,10 +1836,18 @@ export const evaGame: GameModule = {
       ctx.save();
       ctx.translate(originX, originY);
       ctx.scale(scale, scale);
-
       drawThermalBackdrop();
-      drawStationHull();
-      drawHandrails();
+      ctx.restore();
+
+      // 1 single blit for static solar wings + trusses + station hull + all handrails!
+      const cachedStatic = ensureStaticSceneCache();
+      ctx.drawImage(cachedStatic, 0, 0, viewW, viewH);
+
+      ctx.save();
+      ctx.translate(originX, originY);
+      ctx.scale(scale, scale);
+
+      drawAirlockAndRailGrip();
       drawAnchorsAndTether();
       drawRepairNodes();
       particles.draw(ctx);
@@ -1801,21 +1857,33 @@ export const evaGame: GameModule = {
       ctx.restore();
     };
 
-    // ---- Main Animation Loop ----
+    // ---- Main Animation Loop (zero idle GPU burn when paused/finished/hidden) ----
     let rafId = 0;
     let lastTs = performance.now();
 
     const frame = (ts: number) => {
       if (destroyed) return;
+      rafId = requestAnimationFrame(frame);
+      if (document.hidden) {
+        lastTs = ts;
+        return;
+      }
       const dt = clamp((ts - lastTs) / 1000, 0, 0.05);
       lastTs = ts;
 
-      step(dt);
-      render();
-      rafId = requestAnimationFrame(frame);
+      if (!paused && !finished) {
+        step(dt);
+        render();
+        needsRender = false;
+      } else if (needsRender) {
+        render();
+        needsRender = false;
+      }
     };
 
     loadLevel(levelIndex);
+    hudSyncAccum = 1;
+    needsRender = true;
     rafId = requestAnimationFrame(frame);
 
     return {
@@ -1832,13 +1900,18 @@ export const evaGame: GameModule = {
         handle.destroy();
       },
       setLevel(idx: number) {
+        hudSyncAccum = 1;
+        needsRender = true;
         loadLevel(idx);
       },
       restart() {
+        hudSyncAccum = 1;
+        needsRender = true;
         loadLevel(levelIndex);
       },
       setPaused(p: boolean) {
         paused = p;
+        needsRender = true;
         if (p) {
           keys.clear();
           pointerDown = false;
@@ -1847,6 +1920,7 @@ export const evaGame: GameModule = {
       },
       setPhysicsOverlay(enabled: boolean) {
         physicsOverlay = enabled;
+        needsRender = true;
       },
     };
   },

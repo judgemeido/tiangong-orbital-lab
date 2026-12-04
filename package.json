@@ -7,9 +7,13 @@
     "dev": "vite --port 5173",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --port 4173",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "electron:dev": "npm run build && electron electron/main.cjs",
+    "dist:portable": "npm run build && electron-builder --win portable --x64"
   },
   "devDependencies": {
+    "electron": "^39.2.7",
+    "electron-builder": "^26.0.12",
     "typescript": "^5.7.3",
     "vite": "^6.1.0"
   },
@@ -17,5 +21,29 @@
     "@arwes/frames": "^1.0.0-next.25020502",
     "@arwes/theme": "^1.0.0-next.25020502",
     "augmented-ui": "^2.0.0"
+  },
+  "main": "electron/main.cjs",
+  "build": {
+    "appId": "com.tiangong.orbitallab",
+    "productName": "天宫轨道实验室",
+    "electronDist": "node_modules/electron/dist",
+    "asar": true,
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release/electron-single"
+    },
+    "win": {
+      "target": ["portable"],
+      "icon": "electron/app-icon.ico",
+      "artifactName": "天宫轨道实验室-单文件.exe"
+    },
+    "portable": {
+      "splashImage": "electron/splash.bmp",
+      "unpackDirName": "tiangong-orbital-lab"
+    }
   }
 }

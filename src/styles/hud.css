@@ -23,18 +23,18 @@
   height: 100%;
 }
 
-/* Anchored HUD Overlay Layer (24px enforced FUI safe area) */
+/* Anchored HUD Overlay Layer (14px on 1366x768, 24px on 1920x1080) */
 .hud-layer {
   position: absolute;
   inset: 0;
   z-index: var(--z-hud);
   pointer-events: none;
-  padding: max(24px, var(--hud-inset));
-  padding-left: max(24px, var(--hud-inset), var(--safe-left));
-  padding-right: max(24px, var(--hud-inset), var(--safe-right));
-  padding-bottom: max(24px, var(--hud-inset), var(--safe-bottom));
+  padding: var(--hud-inset);
+  padding-left: max(var(--hud-inset), var(--safe-left));
+  padding-right: max(var(--hud-inset), var(--safe-right));
+  padding-bottom: max(var(--hud-inset), var(--safe-bottom));
   display: grid;
-  grid-template-columns: minmax(255px, 345px) 1fr minmax(250px, 335px);
+  grid-template-columns: minmax(255px, 345px) minmax(0, 1fr) minmax(250px, 335px);
   grid-template-rows: auto 1fr auto;
   gap: 10px;
 }
@@ -47,17 +47,19 @@
   flex-direction: column;
   gap: 6px;
   align-items: flex-start;
+  min-width: 0;
 }
 
 .hud-mission-box {
   pointer-events: auto;
   width: 100%;
   padding: 8px 12px 9px;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  --arwes-bg: rgba(9, 11, 14, 0.75);
-  --arwes-line: rgba(255, 255, 255, 0.22);
-  --arwes-deco: rgba(255, 255, 255, 0.22);
+  contain: layout style;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  --arwes-bg: rgba(9, 11, 14, 0.84);
+  --arwes-line: rgba(255, 255, 255, 0.24);
+  --arwes-deco: rgba(255, 255, 255, 0.24);
 }
 
 .hud-mission-row {
@@ -81,8 +83,8 @@
 
 .hud-mission-module {
   font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: rgba(255, 255, 255, 0.5);
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.80);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -190,27 +192,28 @@
   --aug-tl: 6px;
   --aug-br: 6px;
   --aug-border-all: 1px;
-  --aug-border-bg: rgba(255, 255, 255, 0.22);
-  --aug-inlay-bg: rgba(9, 11, 14, 0.75);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  --aug-border-bg: rgba(255, 255, 255, 0.24);
+  --aug-inlay-bg: rgba(9, 11, 14, 0.84);
+  contain: layout style;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   padding: 8px 11px;
-  transition: filter var(--dur-fast);
+  min-width: 0;
 }
 
 .hud-metric-card[data-status='nominal'] {
-  --aug-border-bg: rgba(255, 255, 255, 0.22);
+  --aug-border-bg: rgba(255, 255, 255, 0.24);
 }
 
 .hud-metric-card[data-status='caution'] {
-  --aug-border-bg: rgba(255, 230, 0, 0.55);
-  --aug-inlay-bg: rgba(9, 11, 14, 0.75);
+  --aug-border-bg: rgba(255, 230, 0, 0.62);
+  --aug-inlay-bg: rgba(9, 11, 14, 0.86);
 }
 
 .hud-metric-card[data-status='critical'] {
   --aug-border-all: 1px;
-  --aug-border-bg: rgba(255, 59, 48, 0.85);
-  --aug-inlay-bg: rgba(24, 9, 10, 0.78);
+  --aug-border-bg: rgba(255, 59, 48, 0.88);
+  --aug-inlay-bg: rgba(24, 9, 10, 0.88);
 }
 
 .hud-metric-head {
@@ -218,10 +221,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 4px;
-  font-size: 11px;
-  font-weight: 500;
-  color: rgba(255, 255, 255, 0.5);
-  letter-spacing: 0.03em;
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.80);
+  letter-spacing: 0.02em;
 }
 
 .hud-metric-status {
@@ -229,44 +232,51 @@
   align-items: center;
   gap: 3px;
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 11.5px;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
 }
 
 .hud-metric-card[data-status='info'] .hud-metric-status { color: #38bdf8; }
-.hud-metric-card[data-status='nominal'] .hud-metric-status { color: rgba(255, 255, 255, 0.65); }
+.hud-metric-card[data-status='nominal'] .hud-metric-status { color: #86efac; }
 .hud-metric-card[data-status='caution'] .hud-metric-status { color: #ffe600; }
-.hud-metric-card[data-status='critical'] .hud-metric-status { color: #ff3b30; }
+.hud-metric-card[data-status='critical'] .hud-metric-status { color: #ff5b52; }
 
 .hud-metric-val {
   margin-top: 3px;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 20px;
+  font-size: 21px;
   font-weight: 700;
   line-height: 1.15;
   letter-spacing: -0.02em;
   color: #ffffff;
   text-shadow: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .hud-metric-bar {
-  margin-top: 6px;
-  height: 2px;
+  margin-top: 5px;
+  height: 3px;
   width: 100%;
   border-radius: 0;
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.14);
   overflow: hidden;
   box-shadow: none;
 }
 
 .hud-metric-bar-fill {
+  width: 100%;
   height: 100%;
   border-radius: 0;
   background: #38bdf8;
   box-shadow: none;
-  transition: width 120ms linear, background-color 180ms ease;
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform 90ms linear, background-color 140ms ease;
 }
 
 .hud-metric-card[data-status='nominal'] .hud-metric-bar-fill {
@@ -337,14 +347,15 @@
   --aug-tl: 5px;
   --aug-br: 5px;
   --aug-border-all: 1px;
-  --aug-border-bg: rgba(255, 255, 255, 0.22);
-  --aug-inlay-bg: rgba(9, 11, 14, 0.75);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  --aug-border-bg: rgba(255, 255, 255, 0.26);
+  --aug-inlay-bg: rgba(9, 11, 14, 0.86);
+  contain: layout style;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   pointer-events: auto;
   padding: 5px 10px;
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.55);
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.84);
 }
 
 /* Bottom-Center Cockpit Tactile Control Deck */
@@ -354,6 +365,7 @@
   display: flex;
   align-items: flex-end;
   justify-content: center;
+  min-width: 0;
 }
 
 .hud-tactile-deck {
@@ -362,10 +374,11 @@
   --aug-bl: 6px;
   --aug-br: 6px;
   --aug-border-all: 1px;
-  --aug-border-bg: rgba(255, 255, 255, 0.22);
-  --aug-inlay-bg: rgba(9, 11, 14, 0.75);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  --aug-border-bg: rgba(255, 255, 255, 0.26);
+  --aug-inlay-bg: rgba(9, 11, 14, 0.86);
+  contain: layout style;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   pointer-events: auto;
   display: flex;
   align-items: center;
@@ -373,6 +386,7 @@
   justify-content: center;
   gap: 8px;
   padding: 8px 14px;
+  max-width: 100%;
 }
 
 .hud-tactile-deck:empty {
@@ -383,7 +397,7 @@
    and shutter controls, rather than relying on keyboard hints alone. */
 .hud-tactile-deck--botany {
   width: 100%;
-  max-width: 720px;
+  max-width: 780px;
   min-width: 0;
   box-sizing: border-box;
   display: grid;
@@ -394,29 +408,29 @@
 
 .hud-tactile-deck--botany > .deck-ctrl-btn {
   min-width: 0;
-  padding-inline: 6px;
+  padding: 0 12px 0 8px;
   white-space: nowrap;
-  font-size: 11.5px;
+  font-size: 14.5px;
 }
 
 .botany-mode-control {
   grid-column: 1 / -1;
   min-width: 0;
   display: grid;
-  grid-template-columns: auto minmax(150px, auto) minmax(0, 1fr);
+  grid-template-columns: auto auto minmax(0, 1fr);
   align-items: center;
   gap: 8px;
-  padding: 5px 8px;
-  border: 1px solid rgba(255, 230, 0, 0.28);
-  background: rgba(9, 11, 14, 0.78);
+  padding: 5px 10px;
+  border: 1px solid rgba(255, 230, 0, 0.34);
+  background: rgba(9, 11, 14, 0.88);
 }
 
 .botany-mode-heading {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: rgba(255, 255, 255, 0.78);
-  font: 700 11px var(--font-mono);
+  color: rgba(255, 255, 255, 0.90);
+  font: 700 13.5px var(--font-mono);
   white-space: nowrap;
 }
 
@@ -426,19 +440,37 @@
 }
 
 .deck-ctrl-btn.botany-mode-option {
-  flex: 1 1 0;
-  min-width: 72px;
-  min-height: 30px;
-  padding-inline: 7px;
-  font-size: 11.5px;
+  flex: 0 0 auto;
+  min-width: 82px;
+  min-height: 32px;
+  padding: 0 13px 0 9px;
+  font-size: 13.5px;
   white-space: nowrap;
 }
 
 .botany-mode-status {
   min-width: 0;
-  color: rgba(255, 255, 255, 0.62);
-  font: 11px/1.3 var(--font-mono);
+  color: rgba(255, 255, 255, 0.82);
+  font: 600 13px/1.3 var(--font-mono);
   text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.k-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  min-width: 20px;
+  height: 19px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+  border: 1px solid currentColor;
+  opacity: 0.85;
 }
 
 .deck-ctrl-btn {
@@ -519,9 +551,9 @@
 /* Bottom-Right Contextual Science Toast Queue (Out-of-flow so tactile deck stays rock-solid) */
 .hud-bottom-right {
   position: absolute;
-  right: max(24px, var(--hud-inset), var(--safe-right));
-  bottom: max(24px, var(--hud-inset), var(--safe-bottom));
-  width: min(304px, 28vw);
+  right: max(var(--hud-inset), var(--safe-right));
+  bottom: max(var(--hud-inset), var(--safe-bottom));
+  width: min(350px, 28vw);
   z-index: var(--z-toast);
   pointer-events: none;
   display: flex;
@@ -535,14 +567,15 @@
   --aug-tl: 8px;
   --aug-br: 8px;
   --aug-border-all: 1px;
-  --aug-border-bg: rgba(255, 255, 255, 0.22);
-  --aug-inlay-bg: rgba(9, 11, 14, 0.75);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  --aug-border-bg: rgba(255, 255, 255, 0.26);
+  --aug-inlay-bg: rgba(9, 11, 14, 0.88);
+  contain: layout style;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   pointer-events: auto;
   width: 100%;
   padding: 9px 12px;
-  animation: slideToast 240ms var(--ease-orbital);
+  animation: slideToast 200ms var(--ease-orbital);
 }
 
 .science-toast[data-tone='caution'] {
@@ -792,26 +825,96 @@
   }
 }
 
-/* 08 Star-Ground Laser Relay: let the center control deck shrink inside the
-   three-column desktop HUD instead of forcing the telemetry column off-screen. */
-@media (min-width: 981px) and (max-width: 1440px) {
-  .hud-layer--relay08 {
-    grid-template-columns: minmax(0, 276px) minmax(0, 1fr) minmax(0, 272px);
-  }
+/* ==========================================================================
+   Dual-Core 2.0GHz Performance Profile (html.perf-low)
+   Disables expensive per-frame backdrop-filter Gaussian blurs over 60FPS canvas
+   and increases matte charcoal opacity for even sharper text legibility.
+   ========================================================================== */
+html.perf-low .hud-mission-box,
+html.perf-low .hud-objective-pill,
+html.perf-low .hud-metric-card,
+html.perf-low .hud-controls-chip,
+html.perf-low .hud-tactile-deck,
+html.perf-low .science-toast {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  --arwes-bg: rgba(9, 11, 14, 0.91);
+  --aug-inlay-bg: rgba(9, 11, 14, 0.91);
+}
 
-  .hud-layer--relay08 > .hud-top-left,
-  .hud-layer--relay08 > .hud-top-right,
-  .hud-layer--relay08 > .hud-bottom-left,
-  .hud-layer--relay08 > .hud-bottom-center,
-  .hud-layer--relay08 .hud-telemetry-grid,
-  .hud-layer--relay08 .hud-metric-card {
-    min-width: 0;
-  }
+html.perf-low .hud-metric-card[data-status='critical'] {
+  --aug-inlay-bg: rgba(28, 10, 12, 0.93);
+}
 
-  .hud-layer--relay08 .hud-tactile-deck--relay08 {
+html.perf-low .hud-metric-bar-fill {
+  transition: none;
+}
+
+@media (max-width: 1480px), (max-height: 820px) {
+  .hud-tactile-deck--botany {
+    max-width: 680px;
+    gap: 5px;
+  }
+  .hud-tactile-deck--botany > .deck-ctrl-btn {
+    font-size: 13.5px;
+    min-height: 35px;
+    padding: 0 10px 0 7px;
+  }
+  .botany-mode-control {
+    padding: 4px 8px;
+    gap: 6px;
+  }
+  .botany-mode-heading {
+    font-size: 12.5px;
+  }
+  .deck-ctrl-btn.botany-mode-option {
+    min-width: 74px;
+    min-height: 29px;
+    font-size: 13px;
+    padding: 0 11px 0 8px;
+  }
+  .botany-mode-status {
+    font-size: 12px;
+  }
+}
+
+/* 08 Star-Ground Laser Relay: clean desktop columns & deck layout */
+.hud-layer.hud-layer--relay08 > .hud-top-left,
+.hud-layer.hud-layer--relay08 > .hud-top-right,
+.hud-layer.hud-layer--relay08 > .hud-bottom-left,
+.hud-layer.hud-layer--relay08 > .hud-bottom-center,
+.hud-layer.hud-layer--relay08 .hud-telemetry-grid,
+.hud-layer.hud-layer--relay08 .hud-metric-card {
+  min-width: 0;
+}
+
+.hud-layer.hud-layer--relay08 .hud-tactile-deck--relay08 {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, auto));
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: auto;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+@media (min-width: 981px) and (max-width: 1480px) {
+  .hud-layer.hud-layer--relay08 {
+    grid-template-columns: minmax(256px, 312px) minmax(0, 1fr) minmax(268px, 322px);
+  }
+  .hud-layer.hud-layer--relay08 .hud-tactile-deck--relay08 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     width: 100%;
-    max-width: 540px;
-    box-sizing: border-box;
+    max-width: 660px;
+    gap: 5px;
+    padding: 5px 8px;
+  }
+  .hud-layer.hud-layer--relay08 .hud-tactile-deck--relay08 .deck-ctrl-btn {
+    min-height: 34px;
+    font-size: 13.5px;
+    padding: 0 10px 0 8px;
+    white-space: nowrap;
   }
 }
 

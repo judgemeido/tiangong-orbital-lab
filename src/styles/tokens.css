@@ -199,10 +199,10 @@ button {
   }
 }
 
-/* Performance profile rules kept for compact layout; keep 24px safe HUD inset */
-@media (max-width: 1440px), (max-height: 800px) {
+/* Compact 1366x768 & low-height viewport tokens (preserves generous playfield while keeping crisp readable HUD) */
+@media (max-width: 1480px), (max-height: 820px) {
   :root {
-    --dock-height: 48px;
-    --hud-inset: 24px;
+    --dock-height: 50px;
+    --hud-inset: 14px;
   }
 }

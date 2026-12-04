@@ -1,9 +1,16 @@
 import {
   angleDiff,
   clamp,
+  computeSafeViewport,
   drawEarthHorizon,
+  drawFuiTag,
   drawSolarPanelRect,
   drawVectorArrow,
+  FONT_MONO_CN,
+  FUI_DASH_ISO_INNER,
+  FUI_DASH_MED,
+  FUI_DASH_NONE,
+  FUI_DASH_SHORT,
   lerp,
   ParticleSystem,
   setupHiDPICanvas,
@@ -14,7 +21,7 @@ import {
   drawTitaniumModule,
   getMLIPattern,
 } from '../../core/materials';
-import { drawModelSprite, isModelSpriteLoaded } from '../../core/model-sprites';
+import { drawModelSprite } from '../../core/model-sprites';
 import type {
   GameHostAPI,
   GameInstance,
@@ -22,6 +29,11 @@ import type {
   GameResult,
   MetricStatus,
 } from '../../core/game-interface';
+
+const DOCK_DASH_AXIS = [3, 6];
+const DOCK_FONT_RANGE = `700 13.5px ${FONT_MONO_CN}`;
+const DOCK_FONT_TAG = `700 14px ${FONT_MONO_CN}`;
+const DOCK_FONT_BANNER = `800 18px ${FONT_MONO_CN}`;
 
 interface DockingLevelConfig {
   name: string;
@@ -235,14 +247,53 @@ export const dockingGame: GameModule = {
 
     let width = 960;
     let height = 600;
+    let needsRender = true;
+    let hudSyncAccum = 0;
+
+    // Reusable scratch objects (zero per-frame layout/pose GC)
+    const layoutScratch = {
+      compact: false,
+      safeTop: 158,
+      safeBottom: 614,
+      centerY: 386,
+      portX: 980,
+      worldScale: 1,
+    };
+    const targetPoseScratch = { y: 0, vy: 0, ang: 0 };
+
+    // Cached static COAS bezel offscreen canvas (rebuilt only on size/ready change)
+    let coasCache: HTMLCanvasElement | null = null;
+    let coasCacheKey = '';
+
+    const recomputeLayout = (): void => {
+      const sv = computeSafeViewport(width, height, { deckRows: 1 });
+      layoutScratch.compact = sv.compact;
+      layoutScratch.safeTop = sv.top;
+      layoutScratch.safeBottom = sv.bottom;
+      layoutScratch.centerY = (sv.top + sv.bottom) * 0.51;
+      layoutScratch.worldScale = clamp(
+        Math.min(width / 1280, sv.height / 420),
+        0.92,
+        1.36
+      );
+      const rightEdgeMargin = Math.max(205, 250 * layoutScratch.worldScale);
+      layoutScratch.portX = clamp(
+        width * 0.72,
+        Math.min(width - 175, 520),
+        width - rightEdgeMargin
+      );
+    };
 
     const handle = setupHiDPICanvas(canvasHost, (w, h) => {
       width = w;
       height = h;
+      recomputeLayout();
+      needsRender = true;
     });
     const initialSize = handle.getSize();
     width = initialSize.width;
     height = initialSize.height;
+    recomputeLayout();
 
     const isControlActive = (k: ControlKey): boolean => keyInput[k] || btnInput[k];
 
@@ -307,28 +358,22 @@ export const dockingGame: GameModule = {
 
     const getTargetPose = (t: number) => {
       const cfg = LEVELS[levelIndex];
-      const y = cfg.targetDriftAmpY * Math.sin(t * cfg.targetDriftFreqY);
-      const vyTarget = cfg.targetDriftAmpY * cfg.targetDriftFreqY * Math.cos(t * cfg.targetDriftFreqY);
-      const ang = cfg.targetRollAmpRad * Math.sin(t * cfg.targetRollFreq + 0.7);
-      return { y, vy: vyTarget, ang };
+      targetPoseScratch.y = cfg.targetDriftAmpY * Math.sin(t * cfg.targetDriftFreqY);
+      targetPoseScratch.vy = cfg.targetDriftAmpY * cfg.targetDriftFreqY * Math.cos(t * cfg.targetDriftFreqY);
+      targetPoseScratch.ang = cfg.targetRollAmpRad * Math.sin(t * cfg.targetRollFreq + 0.7);
+      return targetPoseScratch;
     };
 
-    const getLayout = () => {
-      const compact = height <= 720;
-      const safeTop = compact ? 102 : 124;
-      const safeBottom = Math.max(safeTop + 190, height - (compact ? 94 : 134));
-      const centerY = (safeTop + safeBottom) * 0.52;
-      const portX = clamp(width * 0.75, Math.min(width - 175, 520), width - 210);
-      return { safeTop, safeBottom, centerY, portX };
-    };
+    const getLayout = () => layoutScratch;
 
     const resetLevel = (idx: number): void => {
       levelIndex = clamp(idx, 0, LEVELS.length - 1);
       const cfg = LEVELS[levelIndex];
-      const layout = getLayout();
+      recomputeLayout();
+      const layout = layoutScratch;
 
-      // Scale start distance slightly on narrower viewports so ship always spawns well inside screen
-      const maxRunway = Math.max(240, layout.portX - 120);
+      // Scale start distance in world space so ship always spawns well inside visible left-center corridor
+      const maxRunway = Math.max(240, (layout.portX - 115) / layout.worldScale);
       shipX = -Math.min(Math.abs(cfg.startRelX), maxRunway);
       shipY = cfg.startRelY;
       vx = cfg.startVx;
@@ -343,6 +388,8 @@ export const dockingGame: GameModule = {
       shakeTime = 0;
       shakeIntensity = 0;
       zeroFuelDriftTimer = 0;
+      hudSyncAccum = 1;
+      needsRender = true;
 
       phase = 'playing';
       animTimer = 0;
@@ -392,11 +439,10 @@ export const dockingGame: GameModule = {
       intensity = 1,
       tint = '#bae6fd'
     ): void => {
-      const layout = getLayout();
       const cos = Math.cos(theta);
       const sin = Math.sin(theta);
-      const wx = layout.portX + shipX + localX * cos - localY * sin;
-      const wy = layout.centerY + shipY + localX * sin + localY * cos;
+      const wx = shipX + localX * cos - localY * sin;
+      const wy = shipY + localX * sin + localY * cos;
       const dx = localDirX * cos - localDirY * sin;
       const dy = localDirX * sin + localDirY * cos;
 
@@ -804,10 +850,10 @@ export const dockingGame: GameModule = {
           vy = 0;
           omega = 0;
           host.audio.playLock();
-          particles.burst(layout.portX, layout.centerY + target.y, 26, '#4ade80', 95, 3.2, 0.7);
+          particles.burst(0, target.y, 26, '#4ade80', 95, 3.2, 0.7);
           particles.spawn({
-            x: layout.portX,
-            y: layout.centerY + target.y,
+            x: 0,
+            y: target.y,
             vx: 0,
             vy: 0,
             life: 0.65,
@@ -834,7 +880,7 @@ export const dockingGame: GameModule = {
           vy = (dy >= 0 ? 1 : -1) * 18;
           omega = (dy >= 0 ? 1 : -1) * 0.9;
           host.audio.playCritical();
-          particles.burst(layout.portX, layout.centerY + probeY, 36, '#f97316', 140, 3.8, 0.85);
+          particles.burst(0, probeY, 36, '#f97316', 140, 3.8, 0.85);
           abortReason = '超速撞击对接机构';
           abortDetail = `触环相对速度达到 ${relSpeedMs.toFixed(2)} m/s（安全上限 0.25 m/s），缓冲锁钩受损。下次请提前按 S 反向脉冲降速后再贴靠。`;
           return;
@@ -850,7 +896,7 @@ export const dockingGame: GameModule = {
         shakeTime = 0.24;
         shakeIntensity = 5;
         host.audio.playWarning();
-        particles.burst(layout.portX, layout.centerY + probeY, 16, '#fbbf24', 85, 2.8, 0.48);
+        particles.burst(0, probeY, 16, '#fbbf24', 85, 2.8, 0.48);
 
         if (collarIntegrity <= 0) {
           phase = 'aborting';
@@ -893,7 +939,7 @@ export const dockingGame: GameModule = {
           vx = -22;
           omega = (dy > 0 ? 0.8 : -0.8);
           host.audio.playCritical();
-          particles.burst(layout.portX + 12, layout.centerY + probeY, 30, '#ef4444', 120, 3.5, 0.75);
+          particles.burst(12, probeY, 30, '#ef4444', 120, 3.5, 0.75);
           abortReason = '舱体前壁碰撞';
           abortDetail = '飞船偏离对接走廊并高速擦碰核心舱前段壳体。请先沿中轴绿带对准后再推进。';
           return;
@@ -903,7 +949,7 @@ export const dockingGame: GameModule = {
           shipX = -NOSE_LEN + 4;
           vx = -Math.max(10, Math.abs(vx) * 0.5);
           host.audio.playWarning();
-          particles.burst(layout.portX + 8, layout.centerY + probeY, 12, '#f59e0b', 70, 2.4, 0.45);
+          particles.burst(8, probeY, 12, '#f59e0b', 70, 2.4, 0.45);
           if (simTime - lastBumpToastTime > 1.5) {
             lastBumpToastTime = simTime;
             host.hud.pushToast('擦碰核心舱外壁！请先退回安全距离并对准绿色走廊。', 'critical', '防碰撞告警');
@@ -925,7 +971,7 @@ export const dockingGame: GameModule = {
         shakeTime = 0.22;
         shakeIntensity = 4;
         host.audio.playWarning();
-        particles.burst(layout.portX - 10, layout.centerY + shipY, 12, '#f59e0b', 65, 2.4, 0.42);
+        particles.burst(-10, shipY, 12, '#f59e0b', 65, 2.4, 0.42);
         if (simTime - lastBumpToastTime > 1.5) {
           lastBumpToastTime = simTime;
           host.hud.pushToast('飞船姿态反偏碰撞节点舱！请用 Q/E 将对接探头朝向右侧接口。', 'caution', '姿态防撞');
@@ -939,10 +985,11 @@ export const dockingGame: GameModule = {
         }
       }
 
-      // Check drifting out of safe radar envelope
-      const maxLeft = -(layout.portX + 85);
-      const maxVert = Math.max(250, (layout.safeBottom - layout.safeTop) * 0.72);
-      if (shipX < maxLeft || shipX > 120 || Math.abs(shipY) > maxVert) {
+      // Check drifting out of safe radar envelope (in world coordinates)
+      const ws = layout.worldScale;
+      const maxLeft = -((layout.portX - 18) / ws);
+      const maxVert = Math.max(195, ((layout.safeBottom - layout.safeTop) * 0.54) / ws);
+      if (shipX < maxLeft || shipX > 110 || Math.abs(shipY) > maxVert) {
         phase = 'aborting';
         animTimer = 0;
         host.audio.playCritical();
@@ -969,68 +1016,112 @@ export const dockingGame: GameModule = {
         }
       }
 
-      // Update event-driven HUD metrics
-      const velStatus: MetricStatus =
-        relSpeed <= MAX_CAPTURE_SPEED_PX
+      // Throttle HUD DOM updates to ~10Hz (eliminates 60Hz DOM churn on dual-core CPUs)
+      hudSyncAccum += dt;
+      if (hudSyncAccum >= 0.09) {
+        hudSyncAccum = 0;
+        const velStatus: MetricStatus =
+          relSpeed <= MAX_CAPTURE_SPEED_PX
+            ? 'nominal'
+            : relSpeed <= 36
+            ? 'caution'
+            : 'critical';
+        const alignOk = Math.abs(dy) <= MAX_CAPTURE_OFFSET_Y && angErrDeg <= MAX_CAPTURE_ANGLE_DEG;
+        const alignStatus: MetricStatus = alignOk
           ? 'nominal'
-          : relSpeed <= 36
+          : Math.abs(dy) <= 32 && angErrDeg <= 14
           ? 'caution'
           : 'critical';
-      const alignOk = Math.abs(dy) <= MAX_CAPTURE_OFFSET_Y && angErrDeg <= MAX_CAPTURE_ANGLE_DEG;
-      const alignStatus: MetricStatus = alignOk
-        ? 'nominal'
-        : Math.abs(dy) <= 32 && angErrDeg <= 14
-        ? 'caution'
-        : 'critical';
-      const fuelStatus: MetricStatus =
-        fuel > 35 ? 'nominal' : fuel > 15 ? 'caution' : 'critical';
+        const fuelStatus: MetricStatus =
+          fuel > 35 ? 'nominal' : fuel > 15 ? 'caution' : 'critical';
 
-      host.hud.updateMetric('dist', {
-        value: `${distMeters.toFixed(1)} m`,
-        status: distMeters < 3.0 ? 'nominal' : 'info',
-      });
-      host.hud.updateMetric('vel', {
-        value: `${relSpeedMs.toFixed(2)} m/s`,
-        status: velStatus,
-      });
-      host.hud.updateMetric('align', {
-        value: `${angErrDeg.toFixed(1)}° / ${Math.round(Math.abs(dy))}px`,
-        status: alignStatus,
-      });
-      host.hud.updateMetric('fuel', {
-        value: `${Math.round(fuel)}%`,
-        ratio: fuel / 100,
-        status: fuelStatus,
-      });
+        host.hud.updateMetric('dist', {
+          value: `${distMeters.toFixed(1)} m`,
+          status: distMeters < 3.0 ? 'nominal' : 'info',
+        });
+        host.hud.updateMetric('vel', {
+          value: `${relSpeedMs.toFixed(2)} m/s`,
+          status: velStatus,
+        });
+        host.hud.updateMetric('align', {
+          value: `${angErrDeg.toFixed(1)}° / ${Math.round(Math.abs(dy))}px`,
+          status: alignStatus,
+        });
+        host.hud.updateMetric('fuel', {
+          value: `${Math.round(fuel)}%`,
+          ratio: fuel / 100,
+          status: fuelStatus,
+        });
+      }
     };
 
     // ---------------- Canvas 2D Rendering ----------------
 
+    const drawStrobe = (ctx: CanvasRenderingContext2D, sx: number, sy: number, col: string, blink: boolean) => {
+      ctx.fillStyle = blink ? '#ffffff' : col;
+      ctx.beginPath();
+      ctx.arc(sx, sy, blink ? 3.2 : 2, 0, Math.PI * 2);
+      ctx.fill();
+    };
+
+    const drawFlame = (
+      ctx: CanvasRenderingContext2D,
+      nx: number,
+      ny: number,
+      dx: number,
+      dy: number,
+      len: number,
+      fillCol: string
+    ) => {
+      const mag = Math.hypot(dx, dy) || 1;
+      const ux = dx / mag;
+      const uy = dy / mag;
+      const px = -uy;
+      const py = ux;
+      const ex = nx + ux * len;
+      const ey = ny + uy * len;
+      const spread = Math.max(3.2, len * 0.25);
+
+      ctx.fillStyle = fillCol;
+      ctx.beginPath();
+      ctx.moveTo(nx + px * 1.4, ny + py * 1.4);
+      ctx.lineTo(ex + px * spread, ey + py * spread);
+      ctx.lineTo(ex - px * spread, ey - py * spread);
+      ctx.lineTo(nx - px * 1.4, ny - py * 1.4);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(nx, ny);
+      ctx.lineTo(nx + ux * len * 0.55, ny + uy * len * 0.55);
+      ctx.stroke();
+    };
+
     const drawCorridorGuides = (
       ctx: CanvasRenderingContext2D,
-      portX: number,
       portY: number,
       targetAng: number,
       inCorridor: boolean,
-      eclipse: boolean
+      eclipse: boolean,
+      corridorLen: number
     ): void => {
       ctx.save();
-      ctx.translate(portX, portY);
+      ctx.translate(0, portY);
       ctx.rotate(targetAng);
 
-      const corridorLen = Math.max(360, portX - 70);
-
       // Crisp flat capture channel fill
-      const baseAlpha = eclipse ? 0.08 : 0.12;
       ctx.fillStyle = inCorridor
-        ? `rgba(34, 197, 94, ${baseAlpha})`
-        : `rgba(56, 189, 248, ${(baseAlpha * 0.7).toFixed(3)})`;
+        ? eclipse ? 'rgba(34, 197, 94, 0.09)' : 'rgba(34, 197, 94, 0.13)'
+        : eclipse ? 'rgba(56, 189, 248, 0.06)' : 'rgba(56, 189, 248, 0.09)';
       ctx.fillRect(-corridorLen, -MAX_CAPTURE_OFFSET_Y, corridorLen, MAX_CAPTURE_OFFSET_Y * 2);
 
       // Upper & lower ±14px corridor rails
-      ctx.strokeStyle = inCorridor ? 'rgba(74, 222, 128, 0.55)' : 'rgba(125, 211, 252, 0.34)';
+      ctx.strokeStyle = inCorridor ? 'rgba(74, 222, 128, 0.62)' : 'rgba(125, 211, 252, 0.38)';
       ctx.lineWidth = 1.2;
-      ctx.setLineDash([7, 5]);
+      ctx.setLineDash(FUI_DASH_MED);
       ctx.beginPath();
       ctx.moveTo(-corridorLen, -MAX_CAPTURE_OFFSET_Y);
       ctx.lineTo(0, -MAX_CAPTURE_OFFSET_Y);
@@ -1039,55 +1130,84 @@ export const dockingGame: GameModule = {
       ctx.stroke();
 
       // Center optical laser axis
-      ctx.strokeStyle = inCorridor ? 'rgba(74, 222, 128, 0.42)' : 'rgba(56, 189, 248, 0.22)';
-      ctx.setLineDash([3, 6]);
+      ctx.strokeStyle = inCorridor ? 'rgba(74, 222, 128, 0.48)' : 'rgba(56, 189, 248, 0.25)';
+      ctx.setLineDash(DOCK_DASH_AXIS);
       ctx.beginPath();
       ctx.moveTo(-corridorLen, 0);
       ctx.lineTo(0, 0);
       ctx.stroke();
-      ctx.setLineDash([]);
+      ctx.setLineDash(FUI_DASH_NONE);
 
-      // Distance range markers (every 5 meters = 125px)
-      ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
-      ctx.fillStyle = eclipse ? 'rgba(148, 163, 184, 0.55)' : 'rgba(148, 185, 235, 0.72)';
-      ctx.textAlign = 'center';
+      // Distance range tick strokes (labels drawn crisp above eclipse veil in drawCorridorLabels)
+      ctx.strokeStyle = 'rgba(148, 185, 235, 0.35)';
+      ctx.beginPath();
       for (let m = 2; m <= 14; m += 3) {
         const rx = -(m / PX_TO_METERS);
         if (rx < -corridorLen + 20) break;
-        ctx.strokeStyle = 'rgba(148, 185, 235, 0.25)';
-        ctx.beginPath();
         ctx.moveTo(rx, -MAX_CAPTURE_OFFSET_Y - 5);
         ctx.lineTo(rx, -MAX_CAPTURE_OFFSET_Y + 3);
         ctx.moveTo(rx, MAX_CAPTURE_OFFSET_Y - 3);
         ctx.lineTo(rx, MAX_CAPTURE_OFFSET_Y + 5);
-        ctx.stroke();
-        ctx.fillText(`${m}m`, rx, MAX_CAPTURE_OFFSET_Y + 20);
       }
+      ctx.stroke();
 
       // Physics overlay: ±7° approach acceptance cone
       if (physicsOverlay) {
         const coneAng = (MAX_CAPTURE_ANGLE_DEG * Math.PI) / 180;
         const coneLen = 270;
-        ctx.strokeStyle = 'rgba(250, 204, 21, 0.45)';
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.52)';
         ctx.lineWidth = 1.2;
-        ctx.setLineDash([4, 4]);
+        ctx.setLineDash(FUI_DASH_SHORT);
         ctx.beginPath();
         ctx.moveTo(0, 0);
         ctx.lineTo(-Math.cos(coneAng) * coneLen, -Math.sin(coneAng) * coneLen);
         ctx.moveTo(0, 0);
         ctx.lineTo(-Math.cos(coneAng) * coneLen, Math.sin(coneAng) * coneLen);
         ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle = 'rgba(253, 224, 71, 0.75)';
-        ctx.fillText('±7° 捕获锥', -coneLen + 10, -Math.sin(coneAng) * coneLen - 6);
+        ctx.setLineDash(FUI_DASH_NONE);
       }
 
       ctx.restore();
     };
 
+    const drawCorridorLabels = (
+      ctx: CanvasRenderingContext2D,
+      portY: number,
+      targetAng: number,
+      corridorLen: number
+    ): void => {
+      ctx.save();
+      ctx.translate(0, portY);
+      ctx.rotate(targetAng);
+
+      for (let m = 2; m <= 14; m += 3) {
+        const rx = -(m / PX_TO_METERS);
+        if (rx < -corridorLen + 24) break;
+        drawFuiTag(ctx, rx, MAX_CAPTURE_OFFSET_Y + 20, `${m}m`, '#e2ecf8', 'center', DOCK_FONT_RANGE, 0.78);
+      }
+
+      if (physicsOverlay) {
+        const coneAng = (MAX_CAPTURE_ANGLE_DEG * Math.PI) / 180;
+        const coneLen = 270;
+        drawFuiTag(
+          ctx,
+          -coneLen + 14,
+          -Math.sin(coneAng) * coneLen - 12,
+          '±7° 捕获锥',
+          '#fde047',
+          'center',
+          DOCK_FONT_RANGE,
+          0.84
+        );
+      }
+
+      // Station hull callout kept well clear of ventral solar wing (x = 185)
+      drawFuiTag(ctx, 42, 62, '天和核心舱 · TIANHE-01', '#e0f2fe', 'left', DOCK_FONT_RANGE, 0.84, '#38bdf8');
+      ctx.restore();
+    };
+
     const drawStationModule = (
       ctx: CanvasRenderingContext2D,
-      portX: number,
       portY: number,
       targetAng: number,
       readyToLock: boolean,
@@ -1095,7 +1215,7 @@ export const dockingGame: GameModule = {
       eclipse: boolean
     ): void => {
       ctx.save();
-      ctx.translate(portX, portY);
+      ctx.translate(0, portY);
       ctx.rotate(targetAng);
 
       const lit = eclipse ? 0.34 : 0.94;
@@ -1109,7 +1229,6 @@ export const dockingGame: GameModule = {
       });
 
       if (!usedStationSprite) {
-        // Fallback procedural hull while sprite finishes preloading
         drawTitaniumModule(ctx, 134, -56, 10, 112, {
           vertical: true,
           radius: 3,
@@ -1122,12 +1241,11 @@ export const dockingGame: GameModule = {
           rivets: true,
           rimGlow: eclipse ? 'rgba(100, 145, 200, 0.45)' : 'rgba(241, 248, 255, 0.85)',
         });
-        for (const wx of [136, 176]) {
-          ctx.fillStyle = eclipse ? '#38bdf8' : 'rgba(56, 189, 248, 0.55)';
-          ctx.beginPath();
-          ctx.arc(wx, -16, 6.5, 0, Math.PI * 2);
-          ctx.fill();
-        }
+        ctx.fillStyle = eclipse ? '#38bdf8' : 'rgba(56, 189, 248, 0.55)';
+        ctx.beginPath();
+        ctx.arc(136, -16, 6.5, 0, Math.PI * 2);
+        ctx.arc(176, -16, 6.5, 0, Math.PI * 2);
+        ctx.fill();
         drawTitaniumModule(ctx, 2, -26, 20, 52, { radius: 3, rivets: false });
       }
 
@@ -1146,30 +1264,24 @@ export const dockingGame: GameModule = {
       });
       if (eclipse) {
         ctx.fillStyle = 'rgba(6, 14, 32, 0.45)';
-        ctx.beginPath();
-        ctx.roundRect(-6, -34, 11, 68, 3);
-        ctx.fill();
+        ctx.fillRect(-6, -34, 11, 68);
       }
       ctx.strokeStyle = collarColor;
       ctx.lineWidth = readyToLock || captureProgress > 0 ? 2.4 : 1.6;
-      ctx.beginPath();
-      ctx.roundRect(-6, -34, 11, 68, 3);
-      ctx.stroke();
+      ctx.strokeRect(-6, -34, 11, 68);
 
       // 12 Capture Latches arranged along the peripheral collar face
       const latchClamp = captureProgress * 4.5;
+      ctx.fillStyle =
+        captureProgress > 0.35
+          ? '#4ade80'
+          : readyToLock
+          ? '#7dd3fc'
+          : '#f59e0b';
       for (let i = 0; i < 12; i++) {
-        const u = (i / 11) * 2 - 1; // -1..+1
+        const u = (i / 11) * 2 - 1;
         const ly = u * 29;
-        const clampedX = -7 + latchClamp;
-        const latchCol =
-          captureProgress > 0.35
-            ? '#4ade80'
-            : readyToLock
-            ? '#7dd3fc'
-            : '#f59e0b';
-        ctx.fillStyle = latchCol;
-        ctx.fillRect(clampedX, ly - 1.6, 5, 3.2);
+        ctx.fillRect(-7 + latchClamp, ly - 1.6, 5, 3.2);
       }
 
       // Guide petals angled outward with metallic rim
@@ -1194,22 +1306,8 @@ export const dockingGame: GameModule = {
 
       // Blinking aerospace navigation strobes (red port / green starboard)
       const blink = Math.sin(simTime * 5.2) > 0.15;
-      const drawStrobe = (sx: number, sy: number, col: string) => {
-        ctx.fillStyle = blink ? '#ffffff' : col;
-        ctx.beginPath();
-        ctx.arc(sx, sy, blink ? 3.2 : 2, 0, Math.PI * 2);
-        ctx.fill();
-      };
-      drawStrobe(66, -54, '#ef4444');
-      drawStrobe(66, 54, '#22c55e');
-
-      // Notice: keep unused import silent when sprite active
-      void isModelSpriteLoaded;
-      // Label
-      ctx.font = '700 14px "JetBrains Mono", monospace';
-      ctx.fillStyle = eclipse ? 'rgba(186, 210, 238, 0.78)' : 'rgba(226, 240, 255, 0.92)';
-      ctx.textAlign = 'left';
-      ctx.fillText('TIANHE-01', 120, 62);
+      drawStrobe(ctx, 66, -54, '#ef4444', blink);
+      drawStrobe(ctx, 66, 54, '#22c55e', blink);
 
       ctx.restore();
     };
@@ -1226,7 +1324,6 @@ export const dockingGame: GameModule = {
       ctx.rotate(ang);
 
       const lit = eclipse ? 0.35 : 0.96;
-      const mli = getMLIPattern(ctx);
 
       // Studio-rendered 3D Shenzhou Crew Spacecraft aligned so nose probe tip sits at x = +NOSE_LEN (+46)
       const usedShenzhouSprite = drawModelSprite(ctx, 'shenzhou-side', -58, -42, 104, 84, {
@@ -1234,6 +1331,7 @@ export const dockingGame: GameModule = {
       });
 
       if (!usedShenzhouSprite) {
+        const mli = getMLIPattern(ctx);
         drawSolarPanelRect(ctx, -36, -68, 20, 48, lit);
         drawSolarPanelRect(ctx, -36, 20, 20, 48, lit);
         ctx.fillStyle = '#9fb6d1';
@@ -1252,60 +1350,31 @@ export const dockingGame: GameModule = {
       ctx.arc(NOSE_LEN, 0, 2.8, 0, Math.PI * 2);
       ctx.fill();
 
-      // Lightweight RCS Cold-Gas Plumes (flat translucent cone + inner jet line, no gradients/lighter)
-      const drawFlame = (nx: number, ny: number, dx: number, dy: number, len: number, rgb: string) => {
-        const mag = Math.hypot(dx, dy) || 1;
-        const ux = dx / mag;
-        const uy = dy / mag;
-        const px = -uy;
-        const py = ux;
-        const ex = nx + ux * len;
-        const ey = ny + uy * len;
-        const spread = Math.max(3.2, len * 0.25);
-
-        ctx.fillStyle = `rgba(${rgb}, 0.42)`;
-        ctx.beginPath();
-        ctx.moveTo(nx + px * 1.4, ny + py * 1.4);
-        ctx.lineTo(ex + px * spread, ey + py * spread);
-        ctx.lineTo(ex - px * spread, ey - py * spread);
-        ctx.lineTo(nx - px * 1.4, ny - py * 1.4);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-        ctx.lineWidth = 2;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(nx, ny);
-        ctx.lineTo(nx + ux * len * 0.55, ny + uy * len * 0.55);
-        ctx.stroke();
-      };
-
       if (fuel > 0 && phase === 'playing') {
         const flicker = 0.82 + Math.random() * 0.42;
         if (isControlActive('fwd')) {
-          drawFlame(-54, -7, -1, 0, 22 * flicker, '56, 189, 248');
-          drawFlame(-54, 7, -1, 0, 22 * flicker, '56, 189, 248');
+          drawFlame(ctx, -54, -7, -1, 0, 22 * flicker, 'rgba(56, 189, 248, 0.42)');
+          drawFlame(ctx, -54, 7, -1, 0, 22 * flicker, 'rgba(56, 189, 248, 0.42)');
         }
         if (isControlActive('retro')) {
-          drawFlame(27, -12, 1, -0.2, 17 * flicker, '125, 211, 252');
-          drawFlame(27, 12, 1, 0.2, 17 * flicker, '125, 211, 252');
+          drawFlame(ctx, 27, -12, 1, -0.2, 17 * flicker, 'rgba(125, 211, 252, 0.42)');
+          drawFlame(ctx, 27, 12, 1, 0.2, 17 * flicker, 'rgba(125, 211, 252, 0.42)');
         }
         if (isControlActive('port')) {
-          drawFlame(18, 12, 0, 1, 15 * flicker, '125, 211, 252');
-          drawFlame(-34, 13, 0, 1, 15 * flicker, '125, 211, 252');
+          drawFlame(ctx, 18, 12, 0, 1, 15 * flicker, 'rgba(125, 211, 252, 0.42)');
+          drawFlame(ctx, -34, 13, 0, 1, 15 * flicker, 'rgba(125, 211, 252, 0.42)');
         }
         if (isControlActive('stbd')) {
-          drawFlame(18, -12, 0, -1, 15 * flicker, '125, 211, 252');
-          drawFlame(-34, -13, 0, -1, 15 * flicker, '125, 211, 252');
+          drawFlame(ctx, 18, -12, 0, -1, 15 * flicker, 'rgba(125, 211, 252, 0.42)');
+          drawFlame(ctx, -34, -13, 0, -1, 15 * flicker, 'rgba(125, 211, 252, 0.42)');
         }
         if (isControlActive('ccw')) {
-          drawFlame(24, 12, 0, 1, 14 * flicker, '186, 230, 253');
-          drawFlame(-38, -13, 0, -1, 14 * flicker, '186, 230, 253');
+          drawFlame(ctx, 24, 12, 0, 1, 14 * flicker, 'rgba(186, 230, 253, 0.42)');
+          drawFlame(ctx, -38, -13, 0, -1, 14 * flicker, 'rgba(186, 230, 253, 0.42)');
         }
         if (isControlActive('cw')) {
-          drawFlame(24, -12, 0, -1, 14 * flicker, '186, 230, 253');
-          drawFlame(-38, 13, 0, 1, 14 * flicker, '186, 230, 253');
+          drawFlame(ctx, 24, -12, 0, -1, 14 * flicker, 'rgba(186, 230, 253, 0.42)');
+          drawFlame(ctx, -38, 13, 0, 1, 14 * flicker, 'rgba(186, 230, 253, 0.42)');
         }
         if (
           isControlActive('sas') &&
@@ -1334,37 +1403,87 @@ export const dockingGame: GameModule = {
       sy: number,
       ang: number,
       portX: number,
-      portY: number
+      portY: number,
+      worldScale: number
     ): void => {
-      // Moody dark orbital umbra veil
       ctx.save();
-      ctx.fillStyle = 'rgba(2, 6, 16, 0.62)';
+      ctx.fillStyle = 'rgba(2, 6, 16, 0.58)';
       ctx.fillRect(0, 0, width, height);
 
-      // Flat translucent spotlight cone illuminating station collar (no gradient / no lighter)
-      const lampX = sx + Math.cos(ang) * 32;
-      const lampY = sy + Math.sin(ang) * 32;
-      const beamLen = Math.max(420, Math.hypot(portX - lampX, portY - lampY) + 120);
+      const lampX = sx + Math.cos(ang) * 32 * worldScale;
+      const lampY = sy + Math.sin(ang) * 32 * worldScale;
+      const beamLen = Math.max(420 * worldScale, Math.hypot(portX - lampX, portY - lampY) + 120 * worldScale);
       const spread = 0.24;
 
-      ctx.fillStyle = 'rgba(186, 230, 253, 0.13)';
+      ctx.fillStyle = 'rgba(186, 230, 253, 0.14)';
       ctx.beginPath();
       ctx.moveTo(lampX, lampY);
       ctx.arc(lampX, lampY, beamLen, ang - spread, ang + spread);
       ctx.closePath();
       ctx.fill();
 
-      // Glint ring on station retro-reflector when inside spotlight cone
       const toPortAng = Math.atan2(portY - lampY, portX - lampX);
       const beamDiff = Math.abs(angleDiff(toPortAng, ang));
       if (beamDiff < spread * 0.92 && portX > lampX - 20) {
-        ctx.strokeStyle = 'rgba(186, 230, 253, 0.65)';
+        ctx.strokeStyle = 'rgba(186, 230, 253, 0.72)';
         ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(portX - 2, portY, 16, 0, Math.PI * 2);
+        ctx.arc(portX - 2 * worldScale, portY, 16 * worldScale, 0, Math.PI * 2);
         ctx.stroke();
       }
       ctx.restore();
+    };
+
+    const ensureCoasBezel = (r: number, readyToLock: boolean): HTMLCanvasElement => {
+      const dpr = handle.getDpr();
+      const key = `${r}_${readyToLock ? 1 : 0}_${dpr}`;
+      if (coasCache && coasCacheKey === key) return coasCache;
+      const pad = 10;
+      const dim = (r + pad) * 2;
+      const c = coasCache ?? document.createElement('canvas');
+      c.width = Math.ceil(dim * dpr);
+      c.height = Math.ceil(dim * dpr);
+      const g = c.getContext('2d')!;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, dim, dim);
+      g.translate(dim * 0.5, dim * 0.5);
+
+      g.fillStyle = 'rgba(9, 11, 14, 0.90)';
+      g.beginPath();
+      g.arc(0, 0, r + 6, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = readyToLock ? '#22c55e' : 'rgba(56, 189, 248, 0.62)';
+      g.lineWidth = readyToLock ? 2.2 : 1.5;
+      g.stroke();
+
+      const safeR = r * 0.36;
+      g.fillStyle = readyToLock ? 'rgba(34, 197, 94, 0.22)' : 'rgba(34, 197, 94, 0.08)';
+      g.beginPath();
+      g.arc(0, 0, safeR, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = 'rgba(74, 222, 128, 0.75)';
+      g.lineWidth = 1.1;
+      g.stroke();
+
+      g.strokeStyle = 'rgba(245, 158, 11, 0.42)';
+      g.setLineDash(FUI_DASH_ISO_INNER);
+      g.beginPath();
+      g.arc(0, 0, r * 0.72, 0, Math.PI * 2);
+      g.stroke();
+      g.setLineDash(FUI_DASH_NONE);
+
+      g.strokeStyle = 'rgba(125, 211, 252, 0.52)';
+      g.lineWidth = 1;
+      g.beginPath();
+      g.moveTo(-r + 4, 0);
+      g.lineTo(r - 4, 0);
+      g.moveTo(0, -r + 4);
+      g.lineTo(0, r - 4);
+      g.stroke();
+
+      coasCache = c;
+      coasCacheKey = key;
+      return c;
     };
 
     const drawCOASReticle = (
@@ -1374,65 +1493,29 @@ export const dockingGame: GameModule = {
       angErrSignedDeg: number,
       relSpeedMs: number,
       readyToLock: boolean
-    ): void => {
-      // Positioned cleanly in top-center gap between Top-Left and Top-Right HUD panels
-      const r = width >= 1200 ? 40 : 31;
+    ): { bottomY: number } => {
+      const compact = layoutScratch.compact;
+      const r = compact ? 35 : 44;
       const cx = width * 0.5;
-      const cy = width >= 1200 ? 58 : 54;
+      const cy = compact ? 58 : 74;
+
+      const bezel = ensureCoasBezel(r, readyToLock);
+      const dim = (r + 10) * 2;
+      ctx.drawImage(bezel, cx - dim * 0.5, cy - dim * 0.5, dim, dim);
 
       ctx.save();
       ctx.translate(cx, cy);
 
-      // Backing glass instrument housing
-      ctx.fillStyle = 'rgba(7, 16, 32, 0.88)';
-      ctx.beginPath();
-      ctx.arc(0, 0, r + 6, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = readyToLock ? '#22c55e' : 'rgba(56, 189, 248, 0.55)';
-      ctx.lineWidth = readyToLock ? 2.2 : 1.5;
-      ctx.stroke();
-
-      // Inner green capture window ring
-      const safeR = r * 0.36;
-      ctx.fillStyle = readyToLock ? 'rgba(34, 197, 94, 0.22)' : 'rgba(34, 197, 94, 0.08)';
-      ctx.beginPath();
-      ctx.arc(0, 0, safeR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(74, 222, 128, 0.7)';
-      ctx.lineWidth = 1.1;
-      ctx.stroke();
-
-      // Caution dashed ring
-      ctx.strokeStyle = 'rgba(245, 158, 11, 0.35)';
-      ctx.setLineDash([3, 3]);
-      ctx.beginPath();
-      ctx.arc(0, 0, r * 0.72, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // Fixed optical crosshairs
-      ctx.strokeStyle = 'rgba(125, 211, 252, 0.45)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(-r + 4, 0);
-      ctx.lineTo(r - 4, 0);
-      ctx.moveTo(0, -r + 4);
-      ctx.lineTo(0, r - 4);
-      ctx.stroke();
-
-      // Live alignment pip: X axis = angle error, Y axis = lateral offset dy
       const px = clamp((angErrSignedDeg / 20) * (r - 6), -(r - 6), r - 6);
       const py = clamp((dy / 40) * (r - 6), -(r - 6), r - 6);
 
-      // Draw error vector line from center to pip
       ctx.strokeStyle = readyToLock ? '#4ade80' : '#f59e0b';
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(0, 0);
       ctx.lineTo(px, py);
       ctx.stroke();
 
-      // Moving alignment diamond pip
       ctx.fillStyle = readyToLock ? '#4ade80' : angErrDeg <= 7 && Math.abs(dy) <= 14 ? '#38bdf8' : '#fbbf24';
       ctx.beginPath();
       ctx.moveTo(px, py - 5);
@@ -1442,17 +1525,20 @@ export const dockingGame: GameModule = {
       ctx.closePath();
       ctx.fill();
 
-      // Compact title pill & readiness badge
-      ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = readyToLock ? '#4ade80' : '#7dd3fc';
-      ctx.fillText(
-        readyToLock ? 'COAS · LOCK READY ✓' : `COAS 瞄准靶 · ${relSpeedMs.toFixed(2)}m/s`,
+      drawFuiTag(
+        ctx,
         0,
-        r + 22
+        r + 20,
+        readyToLock ? 'COAS · 捕获就绪 ✓' : `COAS 瞄准靶 · ${relSpeedMs.toFixed(2)} m/s`,
+        readyToLock ? '#4ade80' : '#7dd3fc',
+        'center',
+        DOCK_FONT_TAG,
+        0.86,
+        readyToLock ? '#4ade80' : '#38bdf8'
       );
 
       ctx.restore();
+      return { bottomY: cy + r + 32 };
     };
 
     const drawPhysicsVectors = (
@@ -1466,19 +1552,16 @@ export const dockingGame: GameModule = {
       const speed = Math.hypot(relVx, relVy);
       const scale = 1.85;
 
-      // Velocity vector v (cyan)
       if (speed > 2) {
         const vxEnd = sx + clamp(relVx * scale, -110, 110);
         const vyEnd = sy + clamp(relVy * scale, -110, 110);
         drawVectorArrow(ctx, sx, sy, vxEnd, vyEnd, '#38bdf8', `v = ${relSpeedMs.toFixed(2)} m/s`, 2.2);
 
-        // Required braking counter-thrust vector -v (emerald)
         const bxEnd = sx - clamp(relVx * scale * 0.72, -80, 80);
         const byEnd = sy - clamp(relVy * scale * 0.72, -80, 80);
         drawVectorArrow(ctx, sx, sy, bxEnd, byEnd, '#4ade80', '制动 -v', 1.8);
       }
 
-      // Angular velocity arc ω around spacecraft
       if (Math.abs(omega) > 0.03) {
         const arcR = 54;
         const span = clamp(omega * 1.1, -1.1, 1.1);
@@ -1495,8 +1578,7 @@ export const dockingGame: GameModule = {
         ctx.beginPath();
         ctx.arc(ax, ay, 3.2, 0, Math.PI * 2);
         ctx.fill();
-        ctx.font = '700 13.5px "JetBrains Mono", monospace';
-        ctx.fillText(`ω=${(omega * 57.3).toFixed(1)}°/s`, ax + 8, ay + 4);
+        drawFuiTag(ctx, ax + 10, ay, `ω=${(omega * 57.3).toFixed(1)}°/s`, '#fbbf24', 'left', DOCK_FONT_RANGE, 0.84);
         ctx.restore();
       }
     };
@@ -1504,7 +1586,8 @@ export const dockingGame: GameModule = {
     const render = (): void => {
       const ctx = handle.ctx;
       const cfg = LEVELS[levelIndex];
-      const layout = getLayout();
+      const layout = layoutScratch;
+      const ws = layout.worldScale;
       const target = getTargetPose(simTime);
 
       ctx.save();
@@ -1513,7 +1596,7 @@ export const dockingGame: GameModule = {
         ctx.translate((Math.random() - 0.5) * mag * 2, (Math.random() - 0.5) * mag * 2);
       }
 
-      // 1. Baked Opaque LEO Backdrop (1 integer drawImage when cached; fallback to starfield + horizon)
+      // 1. Baked Opaque LEO Backdrop (1 integer drawImage when cached)
       if (
         !drawBakedBackdrop(
           ctx,
@@ -1535,11 +1618,10 @@ export const dockingGame: GameModule = {
       }
 
       const portX = layout.portX;
-      const portY = layout.centerY + target.y;
-      const sx = layout.portX + shipX;
-      const sy = layout.centerY + shipY;
+      const portY = layout.centerY + target.y * ws;
+      const sxScreen = portX + shipX * ws;
+      const syScreen = layout.centerY + shipY * ws;
 
-      // Compute live docking telemetry for visuals
       const probeX = shipX + Math.cos(theta) * NOSE_LEN;
       const probeY = shipY + Math.sin(theta) * NOSE_LEN;
       const dy = probeY - target.y;
@@ -1554,53 +1636,64 @@ export const dockingGame: GameModule = {
       const inCorridor = Math.abs(dy) <= MAX_CAPTURE_OFFSET_Y && angErrDeg <= MAX_CAPTURE_ANGLE_DEG;
       const readyToLock = inCorridor && relSpeed <= MAX_CAPTURE_SPEED_PX;
       const captureProgress = phase === 'capturing' ? clamp(animTimer / 1.35, 0, 1) : 0;
+      const corridorLen = Math.max(360, (portX - 48) / ws);
 
-      // 2. Corridor guide rails
-      drawCorridorGuides(ctx, portX, portY, target.ang, inCorridor, cfg.eclipse);
-
-      // 3. Space station docking module
-      drawStationModule(ctx, portX, portY, target.ang, readyToLock, captureProgress, cfg.eclipse);
-
-      // 4. Cold-gas thruster & spark particles
+      // 2..5 Scaled World Scene (fills 1366x768 & 1920x1080 proportionally)
+      ctx.save();
+      ctx.translate(portX, layout.centerY);
+      ctx.scale(ws, ws);
+      drawCorridorGuides(ctx, target.y, target.ang, inCorridor, cfg.eclipse, corridorLen);
+      drawStationModule(ctx, target.y, target.ang, readyToLock, captureProgress, cfg.eclipse);
       particles.draw(ctx);
-
-      // 5. Shenzhou spacecraft
-      drawShenzhouCraft(ctx, sx, sy, theta, cfg.eclipse);
+      drawShenzhouCraft(ctx, shipX, shipY, theta, cfg.eclipse);
+      ctx.restore();
 
       // 6. Level 3 Eclipse atmospheric darkness + volumetric docking headlamp beam
       if (cfg.eclipse) {
-        drawEclipseHeadlamp(ctx, sx, sy, theta, portX, portY);
+        drawEclipseHeadlamp(ctx, sxScreen, syScreen, theta, portX, portY, ws);
       }
+
+      // 6b. Crisp Corridor & Station Callout Labels ABOVE eclipse veil (always legible!)
+      ctx.save();
+      ctx.translate(portX, layout.centerY);
+      ctx.scale(ws, ws);
+      drawCorridorLabels(ctx, target.y, target.ang, corridorLen);
+      ctx.restore();
 
       // 7. Physics Vector Overlay (V) + optical laser rangefinder beam
       if (physicsOverlay && phase === 'playing') {
-        const probeScreenX = layout.portX + probeX;
-        const probeScreenY = layout.centerY + probeY;
+        const probeScreenX = portX + probeX * ws;
+        const probeScreenY = layout.centerY + probeY * ws;
         ctx.save();
-        ctx.strokeStyle = readyToLock ? 'rgba(74, 222, 128, 0.58)' : 'rgba(56, 189, 248, 0.35)';
-        ctx.lineWidth = 1.1;
-        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = readyToLock ? 'rgba(74, 222, 128, 0.65)' : 'rgba(56, 189, 248, 0.42)';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash(FUI_DASH_SHORT);
         ctx.beginPath();
         ctx.moveTo(probeScreenX, probeScreenY);
         ctx.lineTo(portX, portY);
         ctx.stroke();
-        ctx.setLineDash([]);
+        ctx.setLineDash(FUI_DASH_NONE);
         ctx.restore();
-        drawPhysicsVectors(ctx, sx, sy, relVx, relVy, relSpeedMs);
+        drawPhysicsVectors(ctx, sxScreen, syScreen, relVx, relVy, relSpeedMs);
       }
 
-      // 8. Soft-capture rigid latch banner on Canvas during animation
+      // 8. Live Inset COAS Optical Alignment Reticle (always crisp above eclipse layer)
+      const coasBox = drawCOASReticle(ctx, dy, angErrDeg, angErrSignedDeg, relSpeedMs, readyToLock);
+
+      // 9. Soft-capture rigid latch banner cleanly below COAS reticle (zero collision!)
       if (phase === 'capturing') {
-        ctx.save();
-        ctx.font = '800 19px "JetBrains Mono", "Noto Sans SC", sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = '#4ade80';
-        ctx.fillText('✓ 捕获锁钩正在刚性拉紧 · HARD DOCK LOCKING...', width * 0.5, layout.safeTop + 28);
-        ctx.restore();
+        drawFuiTag(
+          ctx,
+          width * 0.5,
+          coasBox.bottomY + 22,
+          '✓ 捕获锁钩正在刚性拉紧 · HARD DOCK LOCKING...',
+          '#4ade80',
+          'center',
+          DOCK_FONT_BANNER,
+          0.90,
+          '#4ade80'
+        );
       }
-
-      // 9. Live Inset COAS Optical Alignment Reticle (always crisp above eclipse layer)
-      drawCOASReticle(ctx, dy, angErrDeg, angErrSignedDeg, relSpeedMs, readyToLock);
 
       ctx.restore();
     };
@@ -1609,20 +1702,28 @@ export const dockingGame: GameModule = {
     buildTactileDeck();
     resetLevel(levelIndex);
 
-    // Main rAF loop
+    // Main rAF loop (zero idle GPU burn when paused or tab hidden)
     let rafId = 0;
     let lastTs = performance.now();
 
     const tick = (now: number) => {
       if (destroyed) return;
+      rafId = requestAnimationFrame(tick);
+      if (document.hidden) {
+        lastTs = now;
+        return;
+      }
       const rawDt = Math.min(0.05, Math.max(0, (now - lastTs) / 1000));
       lastTs = now;
 
       if (!paused) {
         update(rawDt);
+        render();
+        needsRender = false;
+      } else if (needsRender) {
+        render();
+        needsRender = false;
       }
-      render();
-      rafId = requestAnimationFrame(tick);
     };
 
     rafId = requestAnimationFrame(tick);
@@ -1645,10 +1746,12 @@ export const dockingGame: GameModule = {
       },
       setPaused(p: boolean) {
         paused = p;
+        needsRender = true;
         if (p) clearInputs();
       },
       setPhysicsOverlay(enabled: boolean) {
         physicsOverlay = enabled;
+        needsRender = true;
       },
     };
   },

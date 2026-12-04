@@ -1,10 +1,17 @@
 import {
   angleDiff,
   clamp,
+  computeSafeViewport,
   drawEarthHorizon,
+  drawFuiTag,
   drawSolarPanelRect,
   drawVectorArrow,
+  FONT_MONO_CN,
+  FONT_UI_CN,
+  FUI_DASH_FINE,
+  FUI_DASH_NONE,
   lerp,
+  measureCachedText,
   ParticleSystem,
   setupHiDPICanvas,
   StarfieldRenderer,
@@ -22,6 +29,15 @@ import type {
   GameResult,
   MetricStatus,
 } from '../../core/game-interface';
+
+const SOLAR_DASH_ECLIPSE = [4, 3];
+const SOLAR_FONT_MINI_HDR = `700 13.5px ${FONT_MONO_CN}`;
+const SOLAR_FONT_MINI_SUB = `700 13.5px ${FONT_MONO_CN}`;
+const SOLAR_FONT_FORMULA = `700 14.5px ${FONT_MONO_CN}`;
+const SOLAR_FONT_BUS_TITLE = `700 14.5px ${FONT_UI_CN}`;
+const SOLAR_FONT_BUS_VAL = `700 14.5px ${FONT_MONO_CN}`;
+const SOLAR_FONT_BUS_SUB = `600 13px ${FONT_UI_CN}`;
+const SOLAR_FONT_BANNER = `800 16px ${FONT_MONO_CN}`;
 
 interface FlareEvent {
   warnStart: number;
@@ -189,13 +205,113 @@ export const solarGame: GameModule = {
 
     let width = 960;
     let height = 600;
+    let needsRender = true;
+    let hudSyncAccum = 0;
+    let lastCursor = '';
+    let sliderEl: HTMLInputElement | null = null;
+
+    // Cached layout & bus hitboxes (recomputed only on resize)
+    const layoutScratch = {
+      compact: false,
+      inset: 14,
+      safeTop: 162,
+      safeBottom: 620,
+      centerY: 390,
+      stationX: 480,
+      stationY: 396,
+      wingHalfSpan: 124,
+      stationScale: 1,
+      miniX: 112,
+      miniY: 380,
+      miniR: 46,
+      busX: 1120,
+      busTopY: 220,
+      busW: 224,
+      battH: 76,
+      cardH: 54,
+      cardGap: 8,
+    };
+
+    const canvasBusRects: BusRect[] = [
+      { id: 'p1', x: 0, y: 0, w: 0, h: 0 },
+      { id: 'p2', x: 0, y: 0, w: 0, h: 0 },
+      { id: 'p3', x: 0, y: 0, w: 0, h: 0 },
+    ];
+
+    // Offscreen static Orbital Mini-Diagram cache
+    let miniCache: HTMLCanvasElement | null = null;
+    let miniCacheKey = '';
+
+    const recomputeLayout = (): void => {
+      const sv = computeSafeViewport(width, height, { deckRows: 1 });
+      const compact = sv.compact;
+      const centerY = sv.top + sv.height * 0.50;
+      const stationX = width * 0.485;
+      const stationY = centerY + (compact ? 10 : 12);
+
+      // Proportional scaling: balanced at 1366x768 and rich/expansive at 1920x1080
+      const wingHalfSpan = clamp(
+        Math.min(width * 0.125, sv.height * 0.34),
+        96,
+        192
+      );
+      const stationScale = clamp(wingHalfSpan / 128, 0.85, 1.45);
+
+      const miniR = clamp(width * 0.036, 42, 64);
+      const miniBoxW = Math.max(miniR * 2 + 64, compact ? 186 : 216);
+      const miniX = sv.inset + miniBoxW * 0.5;
+      const miniMinY = sv.top + miniR + 30;
+      const miniMaxY = Math.max(miniMinY, sv.bottom - miniR - 36);
+      const miniY = clamp(centerY - 4, miniMinY, miniMaxY);
+
+      const busW = clamp(width * 0.168, 218, 286);
+      const busX = width - sv.inset - busW;
+      const battH = compact ? 74 : 84;
+      const cardH = compact ? 52 : 60;
+      const cardGap = compact ? 7 : 10;
+      const totalBusH = battH + 12 + cardH * 3 + cardGap * 2;
+      const busMinY = sv.top + 4;
+      const busMaxY = Math.max(busMinY, sv.bottom - totalBusH - 4);
+      const busTopY = clamp(centerY - totalBusH * 0.5, busMinY, busMaxY);
+
+      layoutScratch.compact = compact;
+      layoutScratch.inset = sv.inset;
+      layoutScratch.safeTop = sv.top;
+      layoutScratch.safeBottom = sv.bottom;
+      layoutScratch.centerY = centerY;
+      layoutScratch.stationX = stationX;
+      layoutScratch.stationY = stationY;
+      layoutScratch.wingHalfSpan = wingHalfSpan;
+      layoutScratch.stationScale = stationScale;
+      layoutScratch.miniX = miniX;
+      layoutScratch.miniY = miniY;
+      layoutScratch.miniR = miniR;
+      layoutScratch.busX = busX;
+      layoutScratch.busTopY = busTopY;
+      layoutScratch.busW = busW;
+      layoutScratch.battH = battH;
+      layoutScratch.cardH = cardH;
+      layoutScratch.cardGap = cardGap;
+
+      const p1Y = busTopY + battH + 12;
+      const p2Y = p1Y + cardH + cardGap;
+      const p3Y = p2Y + cardH + cardGap;
+      canvasBusRects[0].x = busX; canvasBusRects[0].y = p1Y; canvasBusRects[0].w = busW; canvasBusRects[0].h = cardH;
+      canvasBusRects[1].x = busX; canvasBusRects[1].y = p2Y; canvasBusRects[1].w = busW; canvasBusRects[1].h = cardH;
+      canvasBusRects[2].x = busX; canvasBusRects[2].y = p3Y; canvasBusRects[2].w = busW; canvasBusRects[2].h = cardH;
+    };
+
     const handle = setupHiDPICanvas(canvasHost, (w, h) => {
       width = w;
       height = h;
+      recomputeLayout();
+      if (sliderEl) sliderEl.style.width = layoutScratch.compact ? '76px' : '112px';
+      needsRender = true;
     });
     const sz = handle.getSize();
     width = sz.width;
     height = sz.height;
+    recomputeLayout();
 
     // Simulation state
     let simTime = 0;
@@ -251,16 +367,27 @@ export const solarGame: GameModule = {
     let keyLeft = false;
     let keyRight = false;
     let isDragging = false;
-    let canvasBusRects: BusRect[] = [];
 
-    // Tactile deck references
-    let sliderEl: HTMLInputElement | null = null;
+    // Tactile deck references + dirty-check cache (eliminates 60Hz DOM thrashing!)
     let sliderValEl: HTMLElement | null = null;
     let autoTrimBtn: HTMLButtonElement | null = null;
     let featherBtn: HTMLButtonElement | null = null;
     let p1Btn: HTMLButtonElement | null = null;
     let p2Btn: HTMLButtonElement | null = null;
     let p3Btn: HTMLButtonElement | null = null;
+
+    let cachedSliderStr = '';
+    let cachedSliderVal = '';
+    let cachedAutoTrimText = '';
+    let cachedAutoTrimActive = false;
+    let cachedFeatherText = '';
+    let cachedFeatherActive = false;
+    let cachedFeatherDanger = false;
+    let cachedP1Text = '';
+    let cachedP2Text = '';
+    let cachedP2On = true;
+    let cachedP3Text = '';
+    let cachedP3On = true;
 
     const computeFeatherAngle = (curSunDeg: number): number => {
       const optA = curSunDeg + 90;
@@ -316,45 +443,86 @@ export const solarGame: GameModule = {
       syncDeckUI();
     };
 
-    const syncDeckUI = (): void => {
+    const syncDeckUI = (force = false): void => {
       const cfg = LEVELS[levelIndex];
-      if (sliderEl && !isDragging) {
-        const rounded = Math.round(targetWingDeg);
-        if (sliderEl.value !== String(rounded)) sliderEl.value = String(rounded);
+      const rounded = Math.round(targetWingDeg);
+      const sliderStr = String(rounded);
+      if (sliderEl && !isDragging && (force || sliderStr !== cachedSliderStr)) {
+        sliderEl.value = sliderStr;
+        cachedSliderStr = sliderStr;
       }
-      if (sliderValEl) {
-        const sign = targetWingDeg >= 0 ? '+' : '';
-        sliderValEl.textContent = `${sign}${Math.round(targetWingDeg)}°`;
+      const nextSliderVal = `${rounded >= 0 ? '+' : ''}${rounded}°`;
+      if (sliderValEl && (force || nextSliderVal !== cachedSliderVal)) {
+        sliderValEl.textContent = nextSliderVal;
+        cachedSliderVal = nextSliderVal;
       }
       if (autoTrimBtn) {
+        let nextText: string;
+        let nextActive: boolean;
         if (autoTrimRemain > 0) {
-          autoTrimBtn.textContent = `◎ 追日 ${autoTrimRemain.toFixed(1)}s`;
-          autoTrimBtn.classList.add('is-active');
+          nextText = `◎ 追日 ${autoTrimRemain.toFixed(1)}s`;
+          nextActive = true;
         } else if (autoTrimCooldown > 0) {
-          autoTrimBtn.textContent = `◎ 微调 (${Math.ceil(autoTrimCooldown)}s)`;
-          autoTrimBtn.classList.remove('is-active');
+          nextText = `◎ 微调 ${Math.ceil(autoTrimCooldown)}s`;
+          nextActive = false;
         } else {
-          autoTrimBtn.textContent = '◎ 微调 C';
-          autoTrimBtn.classList.remove('is-active');
+          nextText = '◎ 微调 C';
+          nextActive = false;
+        }
+        if (force || nextText !== cachedAutoTrimText) {
+          autoTrimBtn.textContent = nextText;
+          cachedAutoTrimText = nextText;
+        }
+        if (force || nextActive !== cachedAutoTrimActive) {
+          autoTrimBtn.classList.toggle('is-active', nextActive);
+          cachedAutoTrimActive = nextActive;
         }
       }
       if (featherBtn) {
-        featherBtn.classList.toggle('is-active', featherActive);
-        featherBtn.classList.toggle('is-danger', activeFlareState !== 'none' && !flareSafeFeathered);
-        featherBtn.textContent =
-          activeFlareState !== 'none' ? '◈ 顺桨 Space!' : '◈ 顺桨 Space';
+        const nextDanger = activeFlareState !== 'none' && !flareSafeFeathered;
+        const nextText = activeFlareState !== 'none' ? '◈ 顺桨 Spc!' : '◈ 顺桨 Space';
+        if (force || featherActive !== cachedFeatherActive) {
+          featherBtn.classList.toggle('is-active', featherActive);
+          cachedFeatherActive = featherActive;
+        }
+        if (force || nextDanger !== cachedFeatherDanger) {
+          featherBtn.classList.toggle('is-danger', nextDanger);
+          cachedFeatherDanger = nextDanger;
+        }
+        if (force || nextText !== cachedFeatherText) {
+          featherBtn.textContent = nextText;
+          cachedFeatherText = nextText;
+        }
       }
       if (p1Btn) {
-        p1Btn.textContent = `P1 ${cfg.p1Kw}kW`;
+        const nextP1 = `P1 ${cfg.p1Kw}kW`;
+        if (force || nextP1 !== cachedP1Text) {
+          p1Btn.textContent = nextP1;
+          cachedP1Text = nextP1;
+        }
       }
       if (p2Btn) {
-        p2Btn.textContent = `P2 ${cfg.p2Kw}kW ${p2On ? '●' : '○'}`;
-        p2Btn.classList.toggle('is-active', p2On);
+        const nextP2 = `P2 ${cfg.p2Kw}kW${p2On ? '●' : '○'}`;
+        if (force || nextP2 !== cachedP2Text) {
+          p2Btn.textContent = nextP2;
+          cachedP2Text = nextP2;
+        }
+        if (force || p2On !== cachedP2On) {
+          p2Btn.classList.toggle('is-active', p2On);
+          cachedP2On = p2On;
+        }
       }
       if (p3Btn) {
-        p3Btn.textContent = `P3 ${cfg.p3Kw}kW ${p3On ? '●' : '○'}`;
-        p3Btn.classList.toggle('is-active', p3On);
-        p3Btn.classList.toggle('is-gold', p3On);
+        const nextP3 = `P3 ${cfg.p3Kw}kW${p3On ? '●' : '○'}`;
+        if (force || nextP3 !== cachedP3Text) {
+          p3Btn.textContent = nextP3;
+          cachedP3Text = nextP3;
+        }
+        if (force || p3On !== cachedP3On) {
+          p3Btn.classList.toggle('is-active', p3On);
+          p3Btn.classList.toggle('is-gold', p3On);
+          cachedP3On = p3On;
+        }
       }
     };
 
@@ -373,7 +541,7 @@ export const solarGame: GameModule = {
       sliderEl.max = String(WING_MAX_DEG);
       sliderEl.step = '1';
       sliderEl.value = String(Math.round(targetWingDeg));
-      sliderEl.style.width = '84px';
+      sliderEl.style.width = layoutScratch.compact ? '76px' : '112px';
       sliderEl.setAttribute('aria-label', '太阳翼法线角度');
       sliderEl.addEventListener('input', () => {
         if (paused || phase !== 'playing') return;
@@ -384,14 +552,15 @@ export const solarGame: GameModule = {
       });
       sliderValEl = document.createElement('span');
       sliderValEl.className = 'mono-num';
-      sliderValEl.style.minWidth = '38px';
+      sliderValEl.style.minWidth = '48px';
       sliderValEl.style.textAlign = 'right';
       sliderGroup.append(lbl, sliderEl, sliderValEl);
 
-      // Auto-trim button
+      // Auto-trim button (fixed minWidth prevents horizontal reflow jitter during countdown)
       autoTrimBtn = document.createElement('button');
       autoTrimBtn.type = 'button';
       autoTrimBtn.className = 'deck-ctrl-btn';
+      autoTrimBtn.style.minWidth = '96px';
       autoTrimBtn.title = '触发 2.6 秒自动对日微调 (C)';
       autoTrimBtn.addEventListener('click', triggerAutoTrim);
 
@@ -427,7 +596,7 @@ export const solarGame: GameModule = {
       p3Btn.addEventListener('click', toggleP3);
 
       deck.append(sliderGroup, autoTrimBtn, featherBtn, p1Btn, p2Btn, p3Btn);
-      syncDeckUI();
+      syncDeckUI(true);
     };
 
     const resetLevel = (idx: number): void => {
@@ -639,41 +808,17 @@ export const solarGame: GameModule = {
       }
     };
 
-    // Layout helper keeping all visual zones cleanly inside safe play area (102..height-94 on compact)
-    const getLayout = () => {
-      const compact = height <= 720;
-      const safeTop = compact ? 102 : 128;
-      const safeBottom = Math.max(safeTop + 195, height - (compact ? 94 : 134));
-      const centerY = safeTop + (safeBottom - safeTop) * 0.48;
-      const stationX = width * 0.49;
-      const stationY = centerY + 6;
-      const wingHalfSpan = clamp(Math.min(width * 0.145, (safeBottom - safeTop) * 0.34), 84, 134);
-
-      // Left Orbital Mini-Diagram (safely below top-left HUD and above bottom-left HUD)
-      const miniR = clamp(width * 0.046, 36, 52);
-      const miniMinY = compact ? 174 : 224;
-      const miniX = clamp(miniR + 48, 86, 138);
-      const miniY = clamp(centerY - 12, miniMinY, Math.max(miniMinY, safeBottom - 82));
-
-      // Right Power Bus Panel (safely below top-right telemetry and above bottom-right toasts)
-      const busW = clamp(width * 0.19, 198, 248);
-      const busX = width - busW - 18;
-      const busMinY = compact ? 138 : 182;
-      const busTopY = clamp(centerY - (compact ? 112 : 134), busMinY, Math.max(busMinY, safeBottom - (compact ? 255 : 295)));
-
-      return { safeTop, safeBottom, centerY, stationX, stationY, wingHalfSpan, miniX, miniY, miniR, busX, busTopY, busW };
-    };
+    const getLayout = () => layoutScratch;
 
     // Pointer drag to aim solar wing normal directly + click canvas load bus cards
     const aimWingFromPointer = (clientX: number, clientY: number): void => {
-      const rect = handle.canvas.getBoundingClientRect();
+      const rect = handle.getRect();
       const px = clientX - rect.left;
       const py = clientY - rect.top;
-      const layout = getLayout();
+      const layout = layoutScratch;
       const dx = px - layout.stationX;
       const dy = py - layout.stationY;
       if (Math.hypot(dx, dy) < 16) return;
-      // Angle relative to zenith (straight UP = 0°, right = +90°, left = -90°)
       const degFromZenith = (Math.atan2(dx, -dy) * 180) / Math.PI;
       featherActive = false;
       autoTrimRemain = 0;
@@ -681,14 +826,21 @@ export const solarGame: GameModule = {
       syncDeckUI();
     };
 
+    const setCanvasCursor = (cur: string): void => {
+      if (lastCursor !== cur) {
+        lastCursor = cur;
+        handle.canvas.style.cursor = cur;
+      }
+    };
+
     const onPointerDown = (e: PointerEvent): void => {
       if (paused || host.isPaused() || phase !== 'playing') return;
-      const rect = handle.canvas.getBoundingClientRect();
+      const rect = handle.getRect();
       const px = e.clientX - rect.left;
       const py = e.clientY - rect.top;
 
-      // Check if clicking one of the interactive Canvas Load Bus cards
-      for (const b of canvasBusRects) {
+      for (let i = 0; i < canvasBusRects.length; i++) {
+        const b = canvasBusRects[i];
         if (px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
           if (b.id === 'p1') {
             host.audio.playWarning();
@@ -710,23 +862,28 @@ export const solarGame: GameModule = {
     const onPointerMove = (e: PointerEvent): void => {
       if (paused || phase !== 'playing') return;
       if (isDragging) {
-        handle.canvas.style.cursor = 'grabbing';
+        setCanvasCursor('grabbing');
         aimWingFromPointer(e.clientX, e.clientY);
         return;
       }
-      const rect = handle.canvas.getBoundingClientRect();
+      const rect = handle.getRect();
       const px = e.clientX - rect.left;
       const py = e.clientY - rect.top;
-      const onCard = canvasBusRects.some(
-        (b) => px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h
-      );
-      handle.canvas.style.cursor = onCard ? 'pointer' : 'grab';
+      let onCard = false;
+      for (let i = 0; i < canvasBusRects.length; i++) {
+        const b = canvasBusRects[i];
+        if (px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
+          onCard = true;
+          break;
+        }
+      }
+      setCanvasCursor(onCard ? 'pointer' : 'grab');
     };
 
     const onPointerUp = (e: PointerEvent): void => {
       if (!isDragging) return;
       isDragging = false;
-      handle.canvas.style.cursor = 'grab';
+      setCanvasCursor('grab');
       if (handle.canvas.hasPointerCapture(e.pointerId)) {
         handle.canvas.releasePointerCapture(e.pointerId);
       }
@@ -1034,72 +1191,119 @@ export const solarGame: GameModule = {
         return;
       }
 
-      // Update event-driven HUD metrics
-      const powerStatus: MetricStatus =
-        netKw >= 0 ? 'nominal' : netKw > -35 ? 'caution' : 'critical';
-      const battStatus: MetricStatus =
-        battPct > 42 ? 'nominal' : battPct > 20 ? 'caution' : 'critical';
+      // Throttle HUD DOM updates to ~10Hz (eliminates 60Hz DOM churn on dual-core CPUs)
+      hudSyncAccum += dt;
+      if (hudSyncAccum >= 0.09) {
+        hudSyncAccum = 0;
+        const powerStatus: MetricStatus =
+          netKw >= 0 ? 'nominal' : netKw > -35 ? 'caution' : 'critical';
+        const battStatus: MetricStatus =
+          battPct > 42 ? 'nominal' : battPct > 20 ? 'caution' : 'critical';
 
-      host.hud.updateMetric('power', {
-        value: `${Math.round(currentGenKw)} / ${currentLoadKw} kW`,
-        status: powerStatus,
-      });
-      host.hud.updateMetric('battery', {
-        value: `${Math.round(battPct)}%`,
-        ratio: battPct / 100,
-        status: battStatus,
-      });
+        host.hud.updateMetric('power', {
+          value: `${Math.round(currentGenKw)} / ${currentLoadKw} kW`,
+          status: powerStatus,
+        });
+        host.hud.updateMetric('battery', {
+          value: `${Math.round(battPct)}%`,
+          ratio: battPct / 100,
+          status: battStatus,
+        });
 
-      if (levelIndex === 2) {
-        const cosStatus: MetricStatus =
-          activeFlareState === 'active'
-            ? flareSafeFeathered
+        if (levelIndex === 2) {
+          const cosStatus: MetricStatus =
+            activeFlareState === 'active'
+              ? flareSafeFeathered
+                ? 'nominal'
+                : 'critical'
+              : wingIntegrity < 65
+              ? 'caution'
+              : posCos > 0.78 || !isSunlit
               ? 'nominal'
-              : 'critical'
-            : wingIntegrity < 65
+              : 'caution';
+          const valText =
+            activeFlareState === 'active'
+              ? `${flareSafeFeathered ? '顺桨' : '暴露!'} · 翼${Math.round(wingIntegrity)}%`
+              : `${isSunlit ? Math.round(posCos * 100) + '%' : '地影'} · 翼${Math.round(wingIntegrity)}%`;
+          host.hud.updateMetric('cos', {
+            value: valText,
+            ratio: wingIntegrity / 100,
+            status: cosStatus,
+          });
+        } else {
+          const effPct = isSunlit ? Math.round(posCos * shadowMultiplier * 100) : 0;
+          const cosStatus: MetricStatus = !isSunlit
+            ? 'info'
+            : shadowOccluded
             ? 'caution'
-            : posCos > 0.78 || !isSunlit
+            : effPct >= 82
             ? 'nominal'
-            : 'caution';
-        const valText =
-          activeFlareState === 'active'
-            ? `${flareSafeFeathered ? '已顺桨' : '暴露!'} · 翼${Math.round(wingIntegrity)}%`
-            : `${isSunlit ? Math.round(posCos * 100) + '%' : '地影'} · 翼${Math.round(wingIntegrity)}%`;
-        host.hud.updateMetric('cos', {
-          value: valText,
-          ratio: wingIntegrity / 100,
-          status: cosStatus,
+            : effPct >= 50
+            ? 'caution'
+            : 'critical';
+          host.hud.updateMetric('cos', {
+            value: isSunlit
+              ? `${effPct}% (θ${Math.round(currentIncidenceDeg)}°)`
+              : '地影 0 kW',
+            ratio: effPct / 100,
+            status: cosStatus,
+          });
+        }
+
+        host.hud.updateMetric('orbit', {
+          value: `${currentOrbitProgress.toFixed(1)}/${cfg.targetOrbits}圈 · ${Math.round(sciencePoints)}`,
+          ratio: currentOrbitProgress / cfg.targetOrbits,
+          status: sciencePoints >= cfg.scienceTarget3Star ? 'nominal' : 'info',
         });
-      } else {
-        const effPct = isSunlit ? Math.round(posCos * shadowMultiplier * 100) : 0;
-        const cosStatus: MetricStatus = !isSunlit
-          ? 'info'
-          : shadowOccluded
-          ? 'caution'
-          : effPct >= 82
-          ? 'nominal'
-          : effPct >= 50
-          ? 'caution'
-          : 'critical';
-        host.hud.updateMetric('cos', {
-          value: isSunlit
-            ? `${effPct}% (θ=${Math.round(currentIncidenceDeg)}°)`
-            : '地影期 (0 kW)',
-          ratio: effPct / 100,
-          status: cosStatus,
-        });
+
+        syncDeckUI();
       }
-
-      host.hud.updateMetric('orbit', {
-        value: `${currentOrbitProgress.toFixed(1)}/${cfg.targetOrbits}圈 · ${Math.round(sciencePoints)}分`,
-        ratio: currentOrbitProgress / cfg.targetOrbits,
-        status: sciencePoints >= cfg.scienceTarget3Star ? 'nominal' : 'info',
-      });
-
-      syncDeckUI();
     };
 
     // ---------------- Canvas 2D Rendering ----------------
+
+    const drawFlowPath = (
+      ctx: CanvasRenderingContext2D,
+      x1: number,
+      y1: number,
+      mx: number,
+      x2: number,
+      y2: number,
+      active: boolean,
+      color: string,
+      glowColor: string,
+      speed: number
+    ) => {
+      if (active) {
+        ctx.strokeStyle = glowColor;
+        ctx.lineWidth = 6.5;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.bezierCurveTo(mx, y1, mx, y2, x2, y2);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = active ? color : 'rgba(100, 116, 139, 0.28)';
+      ctx.lineWidth = active ? 2.4 : 1.3;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.bezierCurveTo(mx, y1, mx, y2, x2, y2);
+      ctx.stroke();
+
+      if (!active || speed === 0) return;
+      const count = 4;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      for (let i = 0; i < count; i++) {
+        let t = (packetPhase * Math.abs(speed) + i / count) % 1;
+        if (speed < 0) t = 1 - t;
+        const u = 1 - t;
+        const px = u * u * u * x1 + 3 * u * u * t * mx + 3 * u * t * t * mx + t * t * t * x2;
+        const py = u * u * u * y1 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y2;
+        ctx.moveTo(px + 3.4, py);
+        ctx.arc(px, py, 3.4, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    };
 
     const drawSunlightOrFlareBackdrop = (
       ctx: CanvasRenderingContext2D,
@@ -1107,13 +1311,9 @@ export const solarGame: GameModule = {
       sy: number
     ): void => {
       if (!isSunlit) {
-        // Subtle deep night tint so glowing aurora & city lights on earth-night remain dramatic
-        ctx.fillStyle = `rgba(2, 6, 18, ${(0.14 * eclipseBlend).toFixed(3)})`;
-        ctx.fillRect(0, 0, width, height);
         return;
       }
 
-      // Direction FROM station TOWARD sun (0° = straight UP -> canvas angle -PI/2)
       const toSunRad = ((sunDeg - 90) * Math.PI) / 180;
       const rayDirX = -Math.cos(toSunRad);
       const rayDirY = -Math.sin(toSunRad);
@@ -1125,31 +1325,33 @@ export const solarGame: GameModule = {
       const sunVis = clamp(1 - eclipseBlend * 0.85, 0.15, 1);
 
       ctx.save();
-      // 3 crisp lightweight direction rays across station (no gradients / no lighter)
       ctx.strokeStyle = isFlare
         ? 'rgba(251, 113, 133, 0.14)'
         : isWarn
         ? 'rgba(251, 191, 36, 0.12)'
-        : `rgba(253, 224, 71, ${(0.09 * sunVis).toFixed(3)})`;
+        : `rgba(253, 224, 71, ${(0.09 * sunVis).toFixed(2)})`;
       ctx.lineWidth = isFlare ? 7 : 9;
       ctx.beginPath();
+      const raySpread = 95 * layoutScratch.stationScale;
+      const rayLen = 310 * layoutScratch.stationScale;
       for (let i = -1; i <= 1; i++) {
-        const u = i * 95;
-        ctx.moveTo(sx - rayDirX * 320 + perpX * u, sy - rayDirY * 320 + perpY * u);
-        ctx.lineTo(sx + rayDirX * 300 + perpX * u, sy + rayDirY * 300 + perpY * u);
+        const u = i * raySpread;
+        ctx.moveTo(sx - rayDirX * rayLen + perpX * u, sy - rayDirY * rayLen + perpY * u);
+        ctx.lineTo(sx + rayDirX * rayLen + perpX * u, sy + rayDirY * rayLen + perpY * u);
       }
       ctx.stroke();
 
-      // Flat crisp Orbital Sun Orb + CME shockwave indicator
-      const orbR = Math.min(width * 0.31, (height - 230) * 0.54);
+      // Sun Orb kept cleanly clear of top CME flare banner
+      const minOrbY = activeFlareState !== 'none' ? (layoutScratch.compact ? 112 : 134) : 72;
+      const orbR = Math.min(width * 0.30, (height - 230) * 0.50);
       const orbX = sx + Math.cos(toSunRad) * orbR;
-      const orbY = clamp(sy + Math.sin(toSunRad) * orbR, 68, height - 160);
+      const orbY = clamp(sy + Math.sin(toSunRad) * orbR, minOrbY, height - 160);
 
       ctx.fillStyle = isFlare
         ? 'rgba(244, 63, 94, 0.24)'
         : isWarn
         ? 'rgba(245, 158, 11, 0.20)'
-        : `rgba(253, 224, 71, ${(0.18 * sunVis).toFixed(3)})`;
+        : `rgba(253, 224, 71, ${(0.18 * sunVis).toFixed(2)})`;
       ctx.beginPath();
       ctx.arc(orbX, orbY, isFlare ? 36 : isWarn ? 28 : 22, 0, Math.PI * 2);
       ctx.fill();
@@ -1162,7 +1364,7 @@ export const solarGame: GameModule = {
       if (isFlare) {
         const shockR = 32 + ((simTime * 125) % 96);
         const shockA = clamp(1 - (shockR - 32) / 96, 0, 1) * 0.55;
-        ctx.strokeStyle = `rgba(251, 113, 133, ${shockA.toFixed(3)})`;
+        ctx.strokeStyle = `rgba(251, 113, 133, ${shockA.toFixed(2)})`;
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(orbX, orbY, shockR, 0, Math.PI * 2);
@@ -1170,6 +1372,85 @@ export const solarGame: GameModule = {
       }
 
       ctx.restore();
+    };
+
+    const ensureMiniCache = (r: number, boxW: number, boxH: number, sunlitFrac: number, lit: boolean): HTMLCanvasElement => {
+      const dpr = handle.getDpr();
+      const key = `${Math.round(r)}_${Math.round(boxW)}_${Math.round(boxH)}_${Math.round(sunlitFrac * 100)}_${lit ? 1 : 0}_${dpr}`;
+      if (miniCache && miniCacheKey === key) return miniCache;
+
+      const c = miniCache ?? document.createElement('canvas');
+      c.width = Math.ceil(boxW * dpr);
+      c.height = Math.ceil(boxH * dpr);
+      const g = c.getContext('2d')!;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, boxW, boxH);
+
+      const cx = boxW * 0.5;
+      const cy = r + 32;
+      const eclipseHalfAng = (1 - sunlitFrac) * Math.PI;
+
+      g.fillStyle = 'rgba(9, 11, 14, 0.90)';
+      g.fillRect(0.5, 0.5, boxW - 1, boxH - 1);
+      g.strokeStyle = lit ? 'rgba(245, 158, 11, 0.52)' : 'rgba(56, 189, 248, 0.62)';
+      g.lineWidth = 1.2;
+      g.strokeRect(0.5, 0.5, boxW - 1, boxH - 1);
+
+      g.font = SOLAR_FONT_MINI_HDR;
+      g.textAlign = 'center';
+      g.fillStyle = '#e2ecf8';
+      g.fillText('90MIN 轨道昼夜相位', cx, 20);
+
+      // Incoming sunlight arrows (batched into 1 stroke)
+      g.strokeStyle = 'rgba(253, 224, 71, 0.72)';
+      g.lineWidth = 1.3;
+      g.beginPath();
+      g.moveTo(cx - r - 12, cy - 14); g.lineTo(cx - r + 2, cy - 14);
+      g.moveTo(cx - r - 12, cy);      g.lineTo(cx - r + 2, cy);
+      g.moveTo(cx - r - 12, cy + 14); g.lineTo(cx - r + 2, cy + 14);
+      g.stroke();
+
+      const earthR = r * 0.42;
+      g.fillStyle = 'rgba(2, 6, 20, 0.80)';
+      g.beginPath();
+      g.moveTo(cx, cy - earthR);
+      g.lineTo(cx + r + 14, cy - earthR * 1.15);
+      g.lineTo(cx + r + 14, cy + earthR * 1.15);
+      g.lineTo(cx, cy + earthR);
+      g.closePath();
+      g.fill();
+
+      g.lineWidth = 2;
+      g.strokeStyle = 'rgba(251, 191, 36, 0.72)';
+      g.beginPath();
+      g.arc(cx, cy, r * 0.84, eclipseHalfAng, Math.PI * 2 - eclipseHalfAng);
+      g.stroke();
+
+      g.strokeStyle = 'rgba(99, 102, 241, 0.72)';
+      g.setLineDash(SOLAR_DASH_ECLIPSE);
+      g.beginPath();
+      g.arc(cx, cy, r * 0.84, -eclipseHalfAng, eclipseHalfAng);
+      g.stroke();
+      g.setLineDash(FUI_DASH_NONE);
+
+      g.fillStyle = '#082f49';
+      g.beginPath();
+      g.arc(cx, cy, earthR, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#0284c7';
+      g.beginPath();
+      g.arc(cx, cy, earthR, Math.PI * 0.5, Math.PI * 1.5);
+      g.closePath();
+      g.fill();
+      g.strokeStyle = 'rgba(125, 211, 252, 0.65)';
+      g.lineWidth = 1.2;
+      g.beginPath();
+      g.arc(cx, cy, earthR, 0, Math.PI * 2);
+      g.stroke();
+
+      miniCache = c;
+      miniCacheKey = key;
+      return c;
     };
 
     const drawOrbitalMiniDiagram = (
@@ -1180,109 +1461,43 @@ export const solarGame: GameModule = {
     ): void => {
       const cfg = LEVELS[levelIndex];
       const orbitFrac = (simTime % cfg.orbitDuration) / cfg.orbitDuration;
-      // Map orbit angle: 0..sunlitFrac sweeps sunlit half (left/top/bottom facing left Sun), sunlitFrac..1 passes right Umbra cone
-      // Let Sun be on the LEFT (-x). Umbra shadow extends to the RIGHT (+x), spanning ±alpha around angle 0.
       const eclipseHalfAng = (1 - cfg.sunlitFraction) * Math.PI;
       let thetaOrb: number;
       if (orbitFrac < cfg.sunlitFraction) {
         const u = orbitFrac / cfg.sunlitFraction;
-        // Start just exiting eclipse at +eclipseHalfAng, sweep CCW (around top -> left -> bottom) to 2*PI - eclipseHalfAng
         thetaOrb = eclipseHalfAng + u * (Math.PI * 2 - 2 * eclipseHalfAng);
       } else {
         const u = (orbitFrac - cfg.sunlitFraction) / (1 - cfg.sunlitFraction);
         thetaOrb = -eclipseHalfAng + u * (2 * eclipseHalfAng);
       }
 
-      ctx.save();
-      // Glass card backdrop
-      const boxW = Math.max(r * 2 + 64, 178);
-      const boxH = r * 2 + 68;
-      ctx.fillStyle = 'rgba(8, 18, 35, 0.86)';
-      ctx.beginPath();
-      ctx.roundRect(cx - boxW / 2, cy - r - 30, boxW, boxH, 10);
-      ctx.fill();
-      ctx.strokeStyle = isSunlit ? 'rgba(245, 158, 11, 0.42)' : 'rgba(56, 189, 248, 0.55)';
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
+      const boxW = Math.max(r * 2 + 64, layoutScratch.compact ? 186 : 216);
+      const boxH = r * 2 + 72;
+      const cached = ensureMiniCache(r, boxW, boxH, cfg.sunlitFraction, isSunlit);
+      ctx.drawImage(cached, cx - boxW * 0.5, cy - r - 32, boxW, boxH);
 
-      // Header text
-      ctx.font = '700 13px "JetBrains Mono", "Noto Sans SC", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#cbd5e1';
-      ctx.fillText('90MIN 轨道昼夜相位', cx, cy - r - 12);
-
-      // Incoming sunlight arrows on left edge
-      ctx.strokeStyle = 'rgba(253, 224, 71, 0.65)';
-      ctx.lineWidth = 1.2;
-      for (const dy of [-14, 0, 14]) {
-        ctx.beginPath();
-        ctx.moveTo(cx - r - 12, cy + dy);
-        ctx.lineTo(cx - r + 2, cy + dy);
-        ctx.stroke();
-      }
-
-      // Earth Umbra Shadow Cone extending right (+x)
-      const earthR = r * 0.42;
-      ctx.fillStyle = 'rgba(2, 6, 20, 0.78)';
-      ctx.beginPath();
-      ctx.moveTo(cx, cy - earthR);
-      ctx.lineTo(cx + r + 14, cy - earthR * 1.15);
-      ctx.lineTo(cx + r + 14, cy + earthR * 1.15);
-      ctx.lineTo(cx, cy + earthR);
-      ctx.closePath();
-      ctx.fill();
-
-      // Orbit ring (sunlit arc gold, eclipse arc slate-blue)
-      ctx.lineWidth = 1.8;
-      ctx.strokeStyle = 'rgba(251, 191, 36, 0.65)';
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * 0.84, eclipseHalfAng, Math.PI * 2 - eclipseHalfAng);
-      ctx.stroke();
-
-      ctx.strokeStyle = 'rgba(99, 102, 241, 0.65)';
-      ctx.setLineDash([4, 3]);
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * 0.84, -eclipseHalfAng, eclipseHalfAng);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // Earth disc (daylit left, night right, zero gradient)
-      ctx.fillStyle = '#082f49';
-      ctx.beginPath();
-      ctx.arc(cx, cy, earthR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#0284c7';
-      ctx.beginPath();
-      ctx.arc(cx, cy, earthR, Math.PI * 0.5, Math.PI * 1.5);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(125, 211, 252, 0.6)';
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      ctx.arc(cx, cy, earthR, 0, Math.PI * 2);
-      ctx.stroke();
-
-      // Station dot on orbit (canvas Y is down so invert sin for CCW top sweep)
+      // Station dot on orbit
       const stX = cx + Math.cos(thetaOrb) * r * 0.84;
       const stY = cy - Math.sin(thetaOrb) * r * 0.84;
       const dotColor = activeFlareState === 'active' ? '#ef4444' : isSunlit ? '#fde047' : '#38bdf8';
       ctx.fillStyle = dotColor;
       ctx.beginPath();
-      ctx.arc(stX, stY, 4.5, 0, Math.PI * 2);
+      ctx.arc(stX, stY, 4.8, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1.3;
       ctx.stroke();
 
       // Live countdown label
-      ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", sans-serif';
+      ctx.font = SOLAR_FONT_MINI_SUB;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'alphabetic';
       ctx.fillStyle = isSunlit ? '#fde68a' : '#7dd3fc';
       ctx.fillText(
         isSunlit ? `阳照 · 距地影 ${phaseTimeRemain.toFixed(1)}s` : `地影 · 距日出 ${phaseTimeRemain.toFixed(1)}s`,
         cx,
-        cy + r + 23
+        cy + r + 26
       );
-      ctx.restore();
     };
 
     const drawStationAndSolarWings = (
@@ -1292,7 +1507,8 @@ export const solarGame: GameModule = {
       wingHalfSpan: number
     ): void => {
       const cfg = LEVELS[levelIndex];
-      const wingRad = (wingDeg * Math.PI) / 180; // 0 = normal pointing UP (-y), wings horizontal along X!
+      const sc = layoutScratch.stationScale;
+      const wingRad = (wingDeg * Math.PI) / 180;
       const litVisual = !isSunlit
         ? 0.16
         : activeFlareState === 'active'
@@ -1304,77 +1520,69 @@ export const solarGame: GameModule = {
       ctx.save();
       ctx.translate(cx, cy);
 
-      // Subtle azimuth tracking compass ring around station
-      const dialR = wingHalfSpan + 16;
-      ctx.strokeStyle = 'rgba(125, 185, 255, 0.16)';
+      const dialR = wingHalfSpan + 16 * sc;
+      ctx.strokeStyle = 'rgba(125, 185, 255, 0.18)';
       ctx.lineWidth = 1.2;
-      ctx.setLineDash([4, 6]);
+      ctx.setLineDash(FUI_DASH_FINE);
       ctx.beginPath();
       ctx.arc(0, 0, dialR, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.setLineDash([]);
+      ctx.setLineDash(FUI_DASH_NONE);
 
       // Level 2: Dynamic Hull Shadow Occlusion Sector on compass ring
       if (cfg.hasHullShadow && isSunlit) {
         const shCenterRad = ((shadowCenterDeg - 90) * Math.PI) / 180;
         const shHalf = (17 * Math.PI) / 180;
-        ctx.fillStyle = shadowOccluded ? 'rgba(239, 68, 68, 0.20)' : 'rgba(15, 23, 42, 0.45)';
+        ctx.fillStyle = shadowOccluded ? 'rgba(239, 68, 68, 0.22)' : 'rgba(15, 23, 42, 0.45)';
         ctx.beginPath();
         ctx.moveTo(0, 0);
         ctx.arc(0, 0, dialR + 6, shCenterRad - shHalf, shCenterRad + shHalf);
         ctx.closePath();
         ctx.fill();
 
-        ctx.strokeStyle = shadowOccluded ? 'rgba(248, 113, 113, 0.72)' : 'rgba(148, 163, 184, 0.45)';
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = shadowOccluded ? 'rgba(248, 113, 113, 0.78)' : 'rgba(148, 163, 184, 0.52)';
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.arc(0, 0, dialR + 6, shCenterRad - shHalf, shCenterRad + shHalf);
         ctx.stroke();
 
-        // Shadow badge
-        const lx = Math.cos(shCenterRad) * (dialR + 22);
-        const ly = Math.sin(shCenterRad) * (dialR + 22);
-        ctx.font = '700 13px "Noto Sans SC", monospace';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = shadowOccluded ? '#fca5a5' : '#cbd5e1';
-        ctx.fillText('舱体阴影区', lx, ly);
+        // Keep shadow tag inside upper ring clear of top formula pill
+        const lx = Math.cos(shCenterRad) * (dialR - 24);
+        const ly = Math.sin(shCenterRad) * (dialR - 24);
+        drawFuiTag(ctx, lx, ly, '舱体阴影区', shadowOccluded ? '#fca5a5' : '#e2ecf8', 'center', SOLAR_FONT_MINI_HDR, 0.86);
       }
 
       // ---- Rotating Twin Giant Articulating Solar Wings ----
       ctx.save();
       ctx.rotate(wingRad);
 
-      // Central structural brushed titanium gimbal mast boom
-      drawTitaniumModule(ctx, -wingHalfSpan - 4, -4, (wingHalfSpan + 4) * 2, 8, {
+      const mastHalf = 4 * sc;
+      drawTitaniumModule(ctx, -wingHalfSpan - 4, -mastHalf, (wingHalfSpan + 4) * 2, mastHalf * 2, {
         radius: 3,
         rivets: false,
         rimGlow: isSunlit ? 'rgba(226, 240, 255, 0.72)' : 'rgba(100, 140, 190, 0.45)',
       });
 
-      const panelLen = wingHalfSpan - 34;
-      const panelThick = 28;
-      const gap = 30;
+      const gap = 30 * sc;
+      const panelLen = wingHalfSpan - gap - 4;
+      const panelThick = 28 * sc;
 
-      // Left Wing & Right Wing (using shared drawSolarPanelRect!)
       const leftLit = shadowOccluded ? litVisual * 0.35 : litVisual;
       drawSolarPanelRect(ctx, -gap - panelLen, -panelThick / 2, panelLen, panelThick, leftLit);
       drawSolarPanelRect(ctx, gap, -panelThick / 2, panelLen, panelThick, litVisual);
 
-      // Active photovoltaic face highlight bar along TOP edge (-y = normal side!)
       const pvGlow = isSunlit ? clamp(currentCos, 0.15, 1) : 0.12;
       ctx.fillStyle =
         activeFlareState === 'active' && !flareSafeFeathered
           ? 'rgba(239, 68, 68, 0.92)'
-          : `rgba(253, 224, 71, ${0.28 + 0.68 * pvGlow})`;
-      ctx.fillRect(-gap - panelLen, -panelThick / 2 - 3, panelLen, 3.2);
-      ctx.fillRect(gap, -panelThick / 2 - 3, panelLen, 3.2);
+          : `rgba(253, 224, 71, ${(0.28 + 0.68 * pvGlow).toFixed(2)})`;
+      ctx.fillRect(-gap - panelLen, -panelThick / 2 - 3.2, panelLen, 3.4);
+      ctx.fillRect(gap, -panelThick / 2 - 3.2, panelLen, 3.4);
 
-      // Dark slate backing edge on underside (+y) so sun-facing side is unmistakable
       ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
       ctx.fillRect(-gap - panelLen, panelThick / 2, panelLen, 3);
       ctx.fillRect(gap, panelThick / 2, panelLen, 3);
 
-      // Shadow overlay hatch on left wing when Level 2 hull shadow occludes it
       if (shadowOccluded) {
         ctx.fillStyle = 'rgba(2, 6, 20, 0.52)';
         ctx.fillRect(-gap - panelLen, -panelThick / 2, panelLen, panelThick);
@@ -1383,70 +1591,58 @@ export const solarGame: GameModule = {
         ctx.strokeRect(-gap - panelLen, -panelThick / 2, panelLen, panelThick);
       }
 
-      // Protective cyan aerodynamic/plasma slipstream shield when safely feathered during flare!
       if (activeFlareState === 'active' && flareSafeFeathered) {
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.88)';
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
         ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.roundRect(-wingHalfSpan - 6, -panelThick / 2 - 7, (wingHalfSpan + 6) * 2, panelThick + 14, 10);
-        ctx.stroke();
+        ctx.strokeRect(-wingHalfSpan - 6, -panelThick / 2 - 7, (wingHalfSpan + 6) * 2, panelThick + 14);
       }
 
-      // Small normal indicator chevron at wing center
       ctx.fillStyle = '#38bdf8';
       ctx.beginPath();
-      ctx.moveTo(0, -panelThick / 2 - 14);
-      ctx.lineTo(-6, -panelThick / 2 - 5);
-      ctx.lineTo(6, -panelThick / 2 - 5);
+      ctx.moveTo(0, -panelThick / 2 - 14 * sc);
+      ctx.lineTo(-6 * sc, -panelThick / 2 - 5 * sc);
+      ctx.lineTo(6 * sc, -panelThick / 2 - 5 * sc);
       ctx.closePath();
       ctx.fill();
 
       ctx.restore();
 
-      // ---- Stationary Central Space Station Core (3D Tianhe / Node Hub) ----
-      const usedCoreSprite = drawModelSprite(ctx, 'station-core-top', -20, -68, 40, 138, {
+      // ---- Stationary Central Space Station Core (scaled cleanly with stationScale) ----
+      const coreW = 40 * sc;
+      const coreH = 138 * sc;
+      const usedCoreSprite = drawModelSprite(ctx, 'station-core-top', -coreW * 0.5, -coreH * 0.5, coreW, coreH, {
         brightness: clamp(1 - eclipseBlend * 0.52, 0.42, 1),
       });
       if (!usedCoreSprite) {
-        drawTitaniumModule(ctx, -18, -38, 36, 76, {
+        drawTitaniumModule(ctx, -18 * sc, -38 * sc, 36 * sc, 76 * sc, {
           vertical: true,
           radius: 9,
           mliBands: [0.1, 0.78],
           rivets: true,
           rimGlow: isSunlit ? 'rgba(241, 248, 255, 0.86)' : 'rgba(100, 150, 210, 0.52)',
         });
-        if (eclipseBlend > 0.04) {
-          ctx.save();
-          ctx.fillStyle = `rgba(4, 10, 26, ${(eclipseBlend * 0.48).toFixed(3)})`;
-          ctx.beginPath();
-          ctx.roundRect(-18, -38, 36, 76, 9);
-          ctx.fill();
-          ctx.restore();
-        }
       }
 
-      // Central alpha-gimbal rotary ring hub with crinkled gold MLI actuator ring
+      // Enlarged central alpha-gimbal hub so 13.5px "122kW" fits cleanly with generous margin
+      const hubOuterR = Math.max(25, 25 * sc);
+      const hubInnerR = Math.max(21, 21 * sc);
       const mli = getMLIPattern(ctx);
-      ctx.save();
       ctx.beginPath();
-      ctx.arc(0, 0, 23, 0, Math.PI * 2);
+      ctx.arc(0, 0, hubOuterR, 0, Math.PI * 2);
       ctx.fillStyle = mli ?? '#d97706';
       ctx.fill();
       ctx.strokeStyle = isSunlit ? '#fde68a' : '#7dd3fc';
       ctx.lineWidth = 1.6;
       ctx.stroke();
 
-      // Inner obsidian telemetry housing (flat fill, no radial gradient)
-      ctx.fillStyle = '#0c182c';
+      ctx.fillStyle = '#090b0e';
       ctx.beginPath();
-      ctx.arc(0, 0, 18.2, 0, Math.PI * 2);
+      ctx.arc(0, 0, hubInnerR, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = activeFlareState === 'active' && !flareSafeFeathered ? '#ef4444' : '#f59e0b';
       ctx.lineWidth = 1.8;
       ctx.stroke();
-      ctx.restore();
 
-      // Recessed optical cabin glass viewports (dim/red if battery critical)
       const battPct = (batteryKws / cfg.batteryCapKws) * 100;
       const winCrit = battPct <= 20;
       const winPulse = Math.sin(simTime * 10) > 0;
@@ -1454,22 +1650,25 @@ export const solarGame: GameModule = {
         ? winPulse
           ? 'rgba(239, 68, 68, 0.82)'
           : 'rgba(127, 29, 29, 0.52)'
-        : 'rgba(56, 189, 248, 0.68)';
-      for (const wy of [-29, 29]) {
-        ctx.fillStyle = winTint;
-        ctx.beginPath();
-        ctx.arc(0, wy, 4.2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(186, 230, 253, 0.5)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-      }
+        : 'rgba(56, 189, 248, 0.72)';
+      const winY = 32 * sc;
+      ctx.fillStyle = winTint;
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.55)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(0, -winY, 4.2 * sc, 0, Math.PI * 2);
+      ctx.moveTo(4.2 * sc, winY);
+      ctx.arc(0, winY, 4.2 * sc, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
 
-      // Central generator power badge
-      ctx.font = '700 12px "JetBrains Mono", monospace';
+      // Crisp >=13.5px central generator power readout
+      ctx.font = `700 ${sc > 1.15 ? 15 : 13.5}px ${FONT_MONO_CN}`;
       ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       ctx.fillStyle = '#fef3c7';
-      ctx.fillText(`${Math.round(currentGenKw)}kW`, 0, 4.2);
+      ctx.fillText(`${Math.round(currentGenKw)}kW`, 0, 0.5);
+      ctx.textBaseline = 'alphabetic';
 
       ctx.restore();
 
@@ -1486,20 +1685,10 @@ export const solarGame: GameModule = {
           const sRad = ((sunDeg - 90) * Math.PI) / 180;
           const sxEnd = cx + Math.cos(sRad) * (vecLen + 18);
           const syEnd = cy + Math.sin(sRad) * (vecLen + 18);
-          drawVectorArrow(ctx, sxEnd, syEnd, cx + Math.cos(sRad) * 28, cy + Math.sin(sRad) * 28, '#fbbf24', undefined, 2.2);
-          ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
-          const sTag = '阳光 S';
-          const sTw = ctx.measureText(sTag).width + 12;
-          ctx.fillStyle = 'rgba(4, 10, 22, 0.88)';
-          ctx.beginPath();
-          ctx.roundRect(sxEnd - sTw * 0.5, syEnd - 24, sTw, 22, 4);
-          ctx.fill();
-          ctx.fillStyle = '#fbbf24';
-          ctx.textAlign = 'center';
-          ctx.fillText(sTag, sxEnd, syEnd - 8.5);
+          drawVectorArrow(ctx, sxEnd, syEnd, cx + Math.cos(sRad) * (hubOuterR + 6), cy + Math.sin(sRad) * (hubOuterR + 6), '#fbbf24', undefined, 2.2);
+          drawFuiTag(ctx, sxEnd, syEnd - 14, '阳光 S', '#fbbf24', 'center', SOLAR_FONT_MINI_HDR, 0.88, '#fbbf24');
 
-          // Shortest angle θ arc between wing normal and sun direction
-          const arcR = 44;
+          const arcR = 46 * sc;
           const diff = angleDiff(sRad, nRad);
           if (Math.abs(diff) > 0.04) {
             ctx.strokeStyle = activeFlareState === 'active' ? '#fb7185' : '#fde047';
@@ -1508,37 +1697,43 @@ export const solarGame: GameModule = {
             ctx.arc(cx, cy, arcR, nRad, nRad + diff, diff < 0);
             ctx.stroke();
             const midA = nRad + diff * 0.5;
-            ctx.font = '700 14px "JetBrains Mono", monospace';
-            ctx.fillStyle = '#fef08a';
-            ctx.textAlign = 'center';
-            ctx.fillText(`θ=${Math.round(currentIncidenceDeg)}°`, cx + Math.cos(midA) * (arcR + 22), cy + Math.sin(midA) * (arcR + 22));
+            drawFuiTag(
+              ctx,
+              cx + Math.cos(midA) * (arcR + 24),
+              cy + Math.sin(midA) * (arcR + 24),
+              `θ=${Math.round(currentIncidenceDeg)}°`,
+              '#fef08a',
+              'center',
+              SOLAR_FONT_FORMULA,
+              0.84
+            );
           }
         }
 
-        // Live Formula Pill cleanly above station (inside safe play area)
-        const formulaY = Math.max(146, cy - wingHalfSpan - 36);
+        // Live Formula Pill cleanly above station (never collides with top HUD or flare banner)
+        const minFormulaY = activeFlareState !== 'none' ? layoutScratch.safeTop + 12 : layoutScratch.safeTop - 22;
+        const formulaY = Math.max(minFormulaY, cy - wingHalfSpan - 38 * sc);
         const formulaText = !isSunlit
           ? '地影本影区 · P = 0.0 kW（纯锂电池组放电供电）'
           : activeFlareState === 'active'
           ? `CME 顺桨判据: |cos(${Math.round(currentIncidenceDeg)}°)| = ${Math.abs(Math.cos((currentIncidenceDeg * Math.PI) / 180)).toFixed(2)} ${flareSafeFeathered ? '< 0.22 ✓ 安全' : '≥ 0.22 ✕ 受损!'}`
           : `P = ${cfg.pMaxKw} · cos(${Math.round(currentIncidenceDeg)}°)${shadowOccluded ? ' × 0.68(阴影)' : ''} = ${currentGenKw.toFixed(1)} kW`;
 
-        ctx.font = '700 14.5px "JetBrains Mono", "Noto Sans SC", monospace';
-        const tw = ctx.measureText(formulaText).width + 26;
-        ctx.fillStyle = 'rgba(7, 16, 32, 0.88)';
-        ctx.beginPath();
-        ctx.roundRect(cx - tw / 2, formulaY - 17, tw, 30, 6);
-        ctx.fill();
+        const tw = measureCachedText(ctx, SOLAR_FONT_FORMULA, formulaText) + 28;
+        ctx.fillStyle = 'rgba(9, 11, 14, 0.90)';
+        ctx.fillRect(cx - tw * 0.5, formulaY - 16, tw, 30);
         ctx.strokeStyle = activeFlareState === 'active'
           ? flareSafeFeathered
             ? '#22c55e'
             : '#ef4444'
-          : 'rgba(245, 158, 11, 0.55)';
+          : 'rgba(245, 158, 11, 0.62)';
         ctx.lineWidth = 1.2;
-        ctx.stroke();
+        ctx.strokeRect(cx - tw * 0.5, formulaY - 16, tw, 30);
+        ctx.font = SOLAR_FONT_FORMULA;
         ctx.fillStyle = activeFlareState === 'active' && !flareSafeFeathered ? '#fca5a5' : '#fef3c7';
         ctx.textAlign = 'center';
-        ctx.fillText(formulaText, cx, formulaY + 3);
+        ctx.textBaseline = 'middle';
+        ctx.fillText(formulaText, cx, formulaY);
         ctx.restore();
       }
     };
@@ -1555,76 +1750,24 @@ export const solarGame: GameModule = {
       const battPct = (batteryKws / cfg.batteryCapKws) * 100;
       const netKw = currentGenKw - currentLoadKw;
 
-      const battH = 76;
+      const battH = layoutScratch.battH;
       const battY = busTopY;
-      const cardH = 54;
-      const gap = 9;
-
-      const p1Y = battY + battH + 14;
-      const p2Y = p1Y + cardH + gap;
-      const p3Y = p2Y + cardH + gap;
-
-      canvasBusRects = [
-        { id: 'p1', x: busX, y: p1Y, w: busW, h: cardH },
-        { id: 'p2', x: busX, y: p2Y, w: busW, h: cardH },
-        { id: 'p3', x: busX, y: p3Y, w: busW, h: cardH },
-      ];
+      const cardH = layoutScratch.cardH;
+      const p1Y = canvasBusRects[0].y;
+      const p2Y = canvasBusRects[1].y;
+      const p3Y = canvasBusRects[2].y;
 
       ctx.save();
 
-      // ---- Animated Glowing Power Bus Cable from Solar Station -> Lithium Battery Bank ----
-      const cableStartX = stationX + 20;
+      const cableStartX = stationX + 24 * layoutScratch.stationScale;
       const cableStartY = stationY;
       const cableEndX = busX;
-      const cableEndY = battY + battH / 2;
+      const cableEndY = battY + battH * 0.5;
       const midX = (cableStartX + cableEndX) * 0.52;
-
-      const drawFlowPath = (
-        x1: number,
-        y1: number,
-        mx: number,
-        x2: number,
-        y2: number,
-        active: boolean,
-        color: string,
-        glowRgb: string,
-        speed: number
-      ) => {
-        if (active) {
-          ctx.save();
-          ctx.strokeStyle = `rgba(${glowRgb}, 0.24)`;
-          ctx.lineWidth = 6.5;
-          ctx.beginPath();
-          ctx.moveTo(x1, y1);
-          ctx.bezierCurveTo(mx, y1, mx, y2, x2, y2);
-          ctx.stroke();
-          ctx.restore();
-        }
-        ctx.strokeStyle = active ? color : 'rgba(100, 116, 139, 0.25)';
-        ctx.lineWidth = active ? 2.4 : 1.3;
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.bezierCurveTo(mx, y1, mx, y2, x2, y2);
-        ctx.stroke();
-
-        if (!active || speed === 0) return;
-        // Flowing luminous energy packets along cubic bezier with additive bloom
-        const count = 4;
-        for (let i = 0; i < count; i++) {
-          let t = ((packetPhase * Math.abs(speed) + i / count) % 1);
-          if (speed < 0) t = 1 - t;
-          const u = 1 - t;
-          const px = u * u * u * x1 + 3 * u * u * t * mx + 3 * u * t * t * mx + t * t * t * x2;
-          const py = u * u * u * y1 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y2;
-          ctx.fillStyle = color;
-          ctx.beginPath();
-          ctx.arc(px, py, 3.2, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      };
 
       const genFlowSpeed = currentGenKw > 2 ? clamp(currentGenKw / 95, 0.35, 1.35) : 0;
       drawFlowPath(
+        ctx,
         cableStartX,
         cableStartY,
         midX,
@@ -1632,58 +1775,58 @@ export const solarGame: GameModule = {
         cableEndY,
         currentGenKw > 2,
         '#fbbf24',
-        '251, 191, 36',
+        'rgba(251, 191, 36, 0.24)',
         genFlowSpeed
       );
 
       // ---- Lithium Battery Bank Card ----
       const battCol = battPct > 42 ? '#22c55e' : battPct > 20 ? '#f59e0b' : '#ef4444';
-      ctx.fillStyle = 'rgba(9, 20, 39, 0.88)';
-      ctx.beginPath();
-      ctx.roundRect(busX, battY, busW, battH, 8);
-      ctx.fill();
+      ctx.fillStyle = 'rgba(9, 11, 14, 0.90)';
+      ctx.fillRect(busX, battY, busW, battH);
       ctx.strokeStyle = battCol;
       ctx.lineWidth = 1.5;
-      ctx.stroke();
+      ctx.strokeRect(busX, battY, busW, battH);
 
-      ctx.font = '700 13.5px "Noto Sans SC", sans-serif';
+      ctx.font = SOLAR_FONT_BUS_TITLE;
       ctx.textAlign = 'left';
-      ctx.fillStyle = '#e2e8f0';
+      ctx.fillStyle = '#f1f5f9';
       ctx.fillText('100V 锂离子电池组', busX + 10, battY + 21);
 
-      ctx.font = '700 14px "JetBrains Mono", monospace';
+      ctx.font = SOLAR_FONT_BUS_VAL;
       ctx.textAlign = 'right';
       ctx.fillStyle = netKw >= 0 ? '#4ade80' : '#fbbf24';
       ctx.fillText(`${netKw >= 0 ? '+' : ''}${Math.round(netKw)}kW`, busX + busW - 10, battY + 21);
 
-      // Battery segmented bar
       const barX = busX + 10;
-      const barY = battY + 31;
+      const barY = battY + 30;
       const barW = busW - 20;
-      const barH = 18;
-      ctx.fillStyle = 'rgba(30, 41, 59, 0.9)';
-      ctx.beginPath();
-      ctx.roundRect(barX, barY, barW, barH, 4);
-      ctx.fill();
+      const barH = 20;
+      ctx.fillStyle = 'rgba(30, 41, 59, 0.92)';
+      ctx.fillRect(barX, barY, barW, barH);
       ctx.fillStyle = battCol;
-      ctx.beginPath();
-      ctx.roundRect(barX, barY, Math.max(0, barW * (battPct / 100)), barH, 4);
-      ctx.fill();
+      ctx.fillRect(barX, barY, Math.max(0, barW * (battPct / 100)), barH);
 
-      ctx.font = '700 12.5px "JetBrains Mono", monospace';
+      // High-contrast matte dark pill behind % readout (>12:1 contrast over green/amber fill!)
+      const pctText = `${Math.round(battPct)}%`;
+      const pctPillW = 48;
+      ctx.fillStyle = 'rgba(9, 11, 14, 0.84)';
+      ctx.fillRect(barX + barW * 0.5 - pctPillW * 0.5, barY + 1, pctPillW, barH - 2);
+      ctx.font = `700 13.5px ${FONT_MONO_CN}`;
       ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(`${Math.round(battPct)}%`, barX + barW / 2, barY + 13.5);
+      ctx.fillText(pctText, barX + barW * 0.5, barY + barH * 0.5 + 0.5);
+      ctx.textBaseline = 'alphabetic';
 
-      ctx.font = '600 12.5px "Noto Sans SC", monospace';
-      ctx.fillStyle = '#cbd5e1';
-      ctx.fillText(netKw >= 0 ? '▲ 充电蓄能中' : '▼ 电池放电供总线', busX + busW / 2, battY + 67);
+      ctx.font = SOLAR_FONT_BUS_SUB;
+      ctx.fillStyle = '#e2ecf8';
+      ctx.fillText(netKw >= 0 ? '▲ 充电蓄能中' : '▼ 电池放电供总线', busX + busW * 0.5, battY + battH - 8);
 
       // ---- Vertical Feeder Trunk from Battery -> P1 / P2 / P3 ----
       const trunkX = busX - 10;
       const trunkTopY = battY + battH - 12;
-      const trunkBotY = p3Y + cardH / 2;
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.52)';
+      const trunkBotY = p3Y + cardH * 0.5;
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
       ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.moveTo(busX, trunkTopY);
@@ -1691,75 +1834,67 @@ export const solarGame: GameModule = {
       ctx.lineTo(trunkX, trunkBotY);
       ctx.stroke();
 
-      // Animated power packets pulsing down the 100V feeder trunk
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
       for (let i = 0; i < 3; i++) {
         const ft = (packetPhase * 0.85 + i / 3) % 1;
         const py = lerp(trunkTopY, trunkBotY, ft);
-        ctx.fillStyle = '#38bdf8';
-        ctx.beginPath();
-        ctx.arc(trunkX, py, 2.5, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.moveTo(trunkX + 2.6, py);
+        ctx.arc(trunkX, py, 2.6, 0, Math.PI * 2);
       }
+      ctx.fill();
 
-      // Draw each Load Bus Card
-      const buses: {
-        id: 'p1' | 'p2' | 'p3';
-        y: number;
-        title: string;
-        sub: string;
-        kw: number;
-        on: boolean;
-        color: string;
-        rgb: string;
-      }[] = [
-        { id: 'p1', y: p1Y, title: 'P1 环控生保', sub: '必保 · 制氧热控', kw: cfg.p1Kw, on: true, color: '#22c55e', rgb: '34, 197, 94' },
-        { id: 'p2', y: p2Y, title: 'P2 测控通信', sub: p2On ? '在线 · +遥测分' : '已卸载 · 点击恢复', kw: cfg.p2Kw, on: p2On, color: '#38bdf8', rgb: '56, 189, 248' },
-        { id: 'p3', y: p3Y, title: 'P3 科学实验柜', sub: p3On ? '运行 · 高科研分' : '已卸载 · 点击恢复', kw: cfg.p3Kw, on: p3On, color: '#f59e0b', rgb: '245, 158, 11' },
-      ];
-
-      for (const b of buses) {
-        // Horizontal feeder tap + animated pulse dot when ON
-        ctx.strokeStyle = b.on ? b.color : 'rgba(100,116,139,0.28)';
-        ctx.lineWidth = b.on ? 2 : 1.2;
+      // Draw each Load Bus Card without per-frame array allocation
+      const drawBusCard = (
+        y: number,
+        title: string,
+        sub: string,
+        kw: number,
+        on: boolean,
+        color: string
+      ) => {
+        ctx.strokeStyle = on ? color : 'rgba(148, 163, 184, 0.35)';
+        ctx.lineWidth = on ? 2 : 1.2;
         ctx.beginPath();
-        ctx.moveTo(trunkX, b.y + cardH / 2);
-        ctx.lineTo(busX, b.y + cardH / 2);
+        ctx.moveTo(trunkX, y + cardH * 0.5);
+        ctx.lineTo(busX, y + cardH * 0.5);
         ctx.stroke();
 
-        ctx.fillStyle = b.on ? 'rgba(11, 24, 46, 0.92)' : 'rgba(10, 16, 28, 0.65)';
-        ctx.beginPath();
-        ctx.roundRect(busX, b.y, busW, cardH, 7);
-        ctx.fill();
-        ctx.strokeStyle = b.on ? b.color : 'rgba(100, 116, 139, 0.35)';
-        ctx.lineWidth = b.on ? 1.5 : 1;
-        ctx.stroke();
+        ctx.fillStyle = on ? 'rgba(9, 14, 24, 0.92)' : 'rgba(9, 11, 14, 0.82)';
+        ctx.fillRect(busX, y, busW, cardH);
+        ctx.strokeStyle = on ? color : 'rgba(148, 163, 184, 0.42)';
+        ctx.lineWidth = on ? 1.5 : 1;
+        ctx.strokeRect(busX, y, busW, cardH);
 
-        // Status indicator LED
-        ctx.fillStyle = b.on ? '#ffffff' : '#475569';
+        ctx.fillStyle = on ? '#ffffff' : '#64748b';
         ctx.beginPath();
-        ctx.arc(busX + 12, b.y + 18, b.on ? 3.6 : 3.2, 0, Math.PI * 2);
+        ctx.arc(busX + 12, y + 18, on ? 3.8 : 3.2, 0, Math.PI * 2);
         ctx.fill();
-        if (b.on) {
-          ctx.strokeStyle = b.color;
+        if (on) {
+          ctx.strokeStyle = color;
           ctx.lineWidth = 1.4;
           ctx.stroke();
         }
 
-        ctx.font = '700 14.5px "Noto Sans SC", sans-serif';
+        ctx.font = SOLAR_FONT_BUS_TITLE;
         ctx.textAlign = 'left';
-        ctx.fillStyle = b.on ? '#f1f5f9' : '#64748b';
-        ctx.fillText(b.title, busX + 22, b.y + 22);
+        ctx.fillStyle = on ? '#ffffff' : '#94a3b8';
+        ctx.fillText(title, busX + 22, y + 22);
 
-        ctx.font = '700 14px "JetBrains Mono", monospace';
+        ctx.font = SOLAR_FONT_BUS_VAL;
         ctx.textAlign = 'right';
-        ctx.fillStyle = b.on ? b.color : '#64748b';
-        ctx.fillText(b.on ? `${b.kw}kW` : 'OFF', busX + busW - 9, b.y + 22);
+        ctx.fillStyle = on ? color : '#94a3b8';
+        ctx.fillText(on ? `${kw}kW` : 'OFF', busX + busW - 9, y + 22);
 
-        ctx.font = '500 12.5px "Noto Sans SC", sans-serif';
+        ctx.font = SOLAR_FONT_BUS_SUB;
         ctx.textAlign = 'left';
-        ctx.fillStyle = b.on ? '#cbd5e1' : '#64748b';
-        ctx.fillText(b.sub, busX + 10, b.y + 43);
-      }
+        ctx.fillStyle = on ? '#dbe7f5' : '#94a3b8';
+        ctx.fillText(sub, busX + 10, y + cardH - 10);
+      };
+
+      drawBusCard(p1Y, 'P1 环控生保', '必保 · 制氧热控', cfg.p1Kw, true, '#22c55e');
+      drawBusCard(p2Y, 'P2 测控通信', p2On ? '在线 · +遥测分' : '已卸载 · 点击恢复', cfg.p2Kw, p2On, '#38bdf8');
+      drawBusCard(p3Y, 'P3 科学实验柜', p3On ? '运行 · 高科研分' : '已卸载 · 点击恢复', cfg.p3Kw, p3On, '#f59e0b');
 
       ctx.restore();
     };
@@ -1768,9 +1903,9 @@ export const solarGame: GameModule = {
       if (activeFlareState === 'none') return;
       ctx.save();
       const bx = width * 0.5;
-      const by = 72;
+      const by = layoutScratch.compact ? 42 : 58;
       const isWarn = activeFlareState === 'warning';
-      const pulse = 0.72 + 0.28 * Math.sin(simTime * 11);
+      const pulse = 0.78 + 0.22 * Math.sin(simTime * 11);
 
       const text = isWarn
         ? `⚠ CME 太阳耀斑预警 · ${flareCountdown.toFixed(1)}s 后抵达 · 请立即按 Space 顺桨！`
@@ -1778,23 +1913,23 @@ export const solarGame: GameModule = {
         ? `✓ 太阳耀斑冲击中 (${flareRemaining.toFixed(1)}s) · 顺桨防护生效！`
         : `✕ 太阳耀斑直击帆板 (${flareRemaining.toFixed(1)}s) · 立即顺桨止损！`;
 
-      ctx.font = '800 16px "JetBrains Mono", "Noto Sans SC", sans-serif';
-      const bw = Math.min(width - 400, Math.max(340, ctx.measureText(text).width + 38));
+      const maxCenterW = Math.max(340, width - (layoutScratch.compact ? 680 : 820));
+      const bw = Math.min(maxCenterW, Math.max(340, measureCachedText(ctx, SOLAR_FONT_BANNER, text) + 34));
       ctx.fillStyle = isWarn
-        ? `rgba(120, 53, 15, ${0.88 * pulse})`
+        ? `rgba(120, 53, 15, ${(0.90 * pulse).toFixed(2)})`
         : flareSafeFeathered
-        ? 'rgba(6, 78, 59, 0.9)'
-        : `rgba(127, 29, 29, ${0.92 * pulse})`;
-      ctx.beginPath();
-      ctx.roundRect(bx - bw / 2, by - 21, bw, 42, 8);
-      ctx.fill();
+        ? 'rgba(6, 78, 59, 0.92)'
+        : `rgba(127, 29, 29, ${(0.94 * pulse).toFixed(2)})`;
+      ctx.fillRect(bx - bw * 0.5, by - 20, bw, 40);
       ctx.strokeStyle = isWarn ? '#f59e0b' : flareSafeFeathered ? '#22c55e' : '#ef4444';
       ctx.lineWidth = 2;
-      ctx.stroke();
+      ctx.strokeRect(bx - bw * 0.5, by - 20, bw, 40);
 
+      ctx.font = SOLAR_FONT_BANNER;
       ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(text, bx, by + 6);
+      ctx.fillText(text, bx, by + 1, bw - 18);
       ctx.restore();
     };
 
@@ -1873,20 +2008,28 @@ export const solarGame: GameModule = {
     buildTactileDeck();
     resetLevel(levelIndex);
 
-    // Main animation loop
+    // Main animation loop (zero idle GPU burn when paused or tab hidden)
     let rafId = 0;
     let lastTs = performance.now();
 
     const tick = (now: number) => {
       if (destroyed) return;
+      rafId = requestAnimationFrame(tick);
+      if (document.hidden) {
+        lastTs = now;
+        return;
+      }
       const rawDt = Math.min(0.05, Math.max(0, (now - lastTs) / 1000));
       lastTs = now;
 
       if (!paused) {
         update(rawDt);
+        render();
+        needsRender = false;
+      } else if (needsRender) {
+        render();
+        needsRender = false;
       }
-      render();
-      rafId = requestAnimationFrame(tick);
     };
 
     rafId = requestAnimationFrame(tick);
@@ -1906,13 +2049,18 @@ export const solarGame: GameModule = {
         handle.destroy();
       },
       setLevel(nextIdx: number) {
+        hudSyncAccum = 1;
+        needsRender = true;
         resetLevel(nextIdx);
       },
       restart() {
+        hudSyncAccum = 1;
+        needsRender = true;
         resetLevel(levelIndex);
       },
       setPaused(p: boolean) {
         paused = p;
+        needsRender = true;
         if (p) {
           keyLeft = false;
           keyRight = false;
@@ -1921,6 +2069,7 @@ export const solarGame: GameModule = {
       },
       setPhysicsOverlay(enabled: boolean) {
         physicsOverlay = enabled;
+        needsRender = true;
       },
     };
   },

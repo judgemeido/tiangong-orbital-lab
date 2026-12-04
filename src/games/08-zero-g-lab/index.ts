@@ -1,7 +1,13 @@
 import {
   clamp,
+  computeSafeViewport,
   dist,
+  drawFuiLeader,
+  drawFuiTag,
+  FONT_MONO_CN,
+  FONT_UI_CN,
   lerp,
+  measureCachedText,
   ParticleSystem,
   setupHiDPICanvas,
   StarfieldRenderer,
@@ -16,7 +22,7 @@ import type {
 } from '../../core/game-interface';
 import { getHatchingPattern } from '../../core/materials';
 import { drawModelSprite } from '../../core/model-sprites';
-import { isLowPerf } from '../../core/perf-profile';
+import { isLowPerf, reportFrameDelta } from '../../core/perf-profile';
 
 /**
  * 08 — 星地高速激光通信 (ORBITAL LASER RELAY)
@@ -361,7 +367,7 @@ const META: GameMeta = {
     },
   ],
   controlsHint:
-    '拖拽/点击节点建链 · 点击链路选中 ｜ P 轮换选中业务优先级 · Space 切换选中地面链路光/RF · Delete 断开链路 · Q 湍流时稳定选中地面光链路 · A 清理失效链路 · X 重建网络',
+    '拖拽/点击建链 · 点链选中 ｜ P 优先级 · Space 光/RF · Q AO · A 清受阻 · Del 断链 · X 重置',
   levels: [
     {
       index: 0,
@@ -563,9 +569,24 @@ export const zeroGLabGame: GameModule = {
     let nextTurbulenceIn = 18;
 
     let nodes: NetNode[] = [];
+    const nodeById = new Map<string, NetNode>();
     let links: OpticalLink[] = [];
     let clouds: StormCloud[] = [];
     let tags: FloatingTag[] = [];
+
+    // Cached hatching patterns for storm clouds (zero per-frame pattern creation)
+    const stormOuterHatch = getHatchingPattern(ctx, 'rgba(255, 59, 48, 0.34)', 10, 1.1, 'rgba(255, 59, 48, 0.04)');
+    const stormInnerHatch = getHatchingPattern(ctx, 'rgba(255, 59, 48, 0.56)', 6, 1.2, 'rgba(255, 59, 48, 0.08)');
+
+    // Render / HUD sync / cursor dirty-check caches
+    let needsRender = true;
+    let hudSyncTimer = 0;
+    let lastRenderedW = -1;
+    let lastRenderedH = -1;
+    let lastRenderedDpr = -1;
+    let lastCursor = '';
+    let deckStateKey = '';
+    const demandCandidatesScratch: NetNode[] = [];
 
     // Interaction State
     let pointerX = 0;
@@ -636,28 +657,30 @@ export const zeroGLabGame: GameModule = {
     const residualNodeScratch = new Map<string, number>();
     const demandNodesScratch: NetNode[] = [];
 
-    // Offscreen pre-baked Earth limb & tight atmosphere cache (regenerated only on resize)
+    // Offscreen pre-baked Earth limb + telemetry grid + orbital arcs cache (regenerated only on resize/DPR change)
     let earthCacheCanvas: HTMLCanvasElement | null = null;
     let earthCacheW = -1;
     let earthCacheH = -1;
+    let earthCacheDpr = -1;
 
     function getGeom(w: number, h: number): StageGeom {
       if (w === lastGeomW && h === lastGeomH) return cachedGeom;
       lastGeomW = w;
       lastGeomH = h;
 
-      const compact = h <= 760 || w <= 1440;
-      const topSafe = compact ? 142 : 170;
-      const botSafe = compact ? 92 : 112;
-      const sidePad = Math.max(FUI_SAFE_MARGIN, clamp(w * 0.032, FUI_SAFE_MARGIN, 52));
+      const deckRows = w < 1520 ? 2 : 1;
+      const sv = computeSafeViewport(w, h, { deckRows });
+      const topSafe = sv.top;
+      const botSafe = sv.compact ? 168 : 186;
+      const sidePad = Math.max(sv.inset, clamp(Math.round(w * 0.024), 16, 44));
       const pw = Math.max(540, w - sidePad * 2);
-      const ph = Math.max(300, h - topSafe - botSafe);
+      const ph = Math.max(290, h - topSafe - botSafe);
 
-      const earthR = Math.max(w * 1.45, ph * 3.1);
-      const horizonY = topSafe + ph * 0.72;
+      const earthR = Math.max(w * 1.48, ph * 3.15);
+      const horizonY = topSafe + ph * 0.69;
       const earthCy = horizonY + earthR;
 
-      const skySpan = horizonY - (topSafe + 28);
+      const skySpan = horizonY - (topSafe + 24);
       cachedGeom.x = sidePad;
       cachedGeom.y = topSafe;
       cachedGeom.w = pw;
@@ -665,11 +688,11 @@ export const zeroGLabGame: GameModule = {
       cachedGeom.cx = w * 0.5;
       cachedGeom.earthCy = earthCy;
       cachedGeom.earthR = earthR;
-      cachedGeom.karmanR = earthR + skySpan * 0.4;
-      cachedGeom.leoInnerR = earthR + skySpan * 0.6;
-      cachedGeom.leoOuterR = earthR + skySpan * 0.8;
-      cachedGeom.tiangongR = earthR + skySpan * 0.94;
-      cachedGeom.maxLinkDist = Math.max(pw * 0.56, skySpan * 1.85);
+      cachedGeom.karmanR = earthR + skySpan * 0.38;
+      cachedGeom.leoInnerR = earthR + skySpan * 0.58;
+      cachedGeom.leoOuterR = earthR + skySpan * 0.77;
+      cachedGeom.tiangongR = earthR + skySpan * 0.90;
+      cachedGeom.maxLinkDist = Math.max(pw * 0.56, skySpan * 1.88);
       return cachedGeom;
     }
 
@@ -679,8 +702,8 @@ export const zeroGLabGame: GameModule = {
       normAngle: number,
       out: { x: number; y: number }
     ): { x: number; y: number } {
-      // Reserve ample horizontal inset inside 24px margin for left altitude ruler & FUI leader callouts
-      const safeHalfW = Math.max(170, g.w * 0.5 - 118);
+      // Reserve horizontal inset inside safe margin for left altitude ruler & FUI leader callouts
+      const safeHalfW = Math.max(170, g.w * 0.5 - 122);
       const halfSpanRad = Math.asin(clamp(safeHalfW / r, 0.08, 0.34));
       const theta = -Math.PI * 0.5 + normAngle * 2 * halfSpanRad;
       out.x = g.cx + Math.cos(theta) * r;
@@ -722,12 +745,13 @@ export const zeroGLabGame: GameModule = {
     }
 
     function getNode(id: string): NetNode | undefined {
-      return nodes.find((n) => n.id === id);
+      return nodeById.get(id);
     }
 
     function countNodePorts(id: string): number {
       let c = 0;
-      for (const l of links) {
+      for (let i = 0; i < links.length; i++) {
+        const l = links[i];
         if (l.a === id || l.b === id) c++;
       }
       return c;
@@ -1054,12 +1078,18 @@ export const zeroGLabGame: GameModule = {
 
     function spawnGroundDemand(): void {
       const cfg = getCfg();
-      const activeCount = nodes.filter((n) => n.kind === 'ground' && n.demand !== null).length;
-      if (activeCount >= cfg.maxConcurrentDemands) return;
-      const candidates = nodes.filter(
-        (n) => n.kind === 'ground' && n.demand === null && n.demandCooldown <= 0
-      );
-      if (candidates.length === 0) return;
+      let activeCount = 0;
+      demandCandidatesScratch.length = 0;
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (n.kind !== 'ground') continue;
+        if (n.demand !== null) {
+          activeCount++;
+        } else if (n.demandCooldown <= 0) {
+          demandCandidatesScratch.push(n);
+        }
+      }
+      if (activeCount >= cfg.maxConcurrentDemands || demandCandidatesScratch.length === 0) return;
 
       const profile = SERVICE_PROFILES[nextMissionSequence % SERVICE_PROFILES.length];
       const remainingToWin = Math.max(0, cfg.targetGb - transferredGb);
@@ -1067,7 +1097,7 @@ export const zeroGLabGame: GameModule = {
       const totalGb = Math.min(profile.totalGb, remainingToWin, availableCache);
       if (totalGb < 0.25) return;
 
-      const picked = candidates[nextMissionSequence % candidates.length];
+      const picked = demandCandidatesScratch[nextMissionSequence % demandCandidatesScratch.length];
       const pool = picked.missions && picked.missions.length > 0 ? picked.missions : ['星地高速回传'];
       const title = pool[nextMissionSequence % pool.length];
       const deadline = Math.min(
@@ -1099,6 +1129,9 @@ export const zeroGLabGame: GameModule = {
     function finishLevel(won: boolean, reason?: string): void {
       if (finished) return;
       finished = true;
+      needsRender = true;
+      syncHudMetrics();
+      updateDeckButtons(true);
       const cfg = getCfg();
       let stars: 0 | 1 | 2 | 3 = 0;
       if (won) {
@@ -1180,69 +1213,65 @@ export const zeroGLabGame: GameModule = {
     function buildTactileDeck(): void {
       host.hud.clearTactileDeck();
       const deck = host.hud.getTactileDeck();
-      // The link-management surface has several touch actions; keep it compact so it
-      // does not cover the lower orbital scene or collide with the bottom-left hint.
+      // Responsive grid & typography handled by hud.css (.hud-layer.hud-layer--relay08 .hud-tactile-deck--relay08)
       deck.classList.add('hud-tactile-deck--relay08');
       deck.closest('.hud-layer')?.classList.add('hud-layer--relay08');
-      deck.style.width = '100%';
-      deck.style.maxWidth = '540px';
-      deck.style.minWidth = '0';
-      deck.style.boxSizing = 'border-box';
-      deck.style.display = 'grid';
-      deck.style.gridTemplateColumns = 'repeat(3, minmax(0, 1fr))';
-      deck.style.gap = '6px';
 
       btnRf = document.createElement('button');
       btnRf.type = 'button';
       btnRf.className = 'deck-ctrl-btn';
-      btnRf.textContent = '切换光/RF Space';
+      btnRf.textContent = '光/RF Spc';
       btnRf.title = '先点击一条地面链路选中，再切换该段的光/RF模式；模式和容量只影响这一段 (Space)';
-      btnRf.addEventListener('click', () => toggleSelectedLinkMode());
+      btnRf.addEventListener('click', () => {
+        toggleSelectedLinkMode();
+        btnRf?.blur();
+      });
 
       btnPriority = document.createElement('button');
       btnPriority.type = 'button';
       btnPriority.className = 'deck-ctrl-btn';
-      btnPriority.textContent = '业务优先级 P';
+      btnPriority.textContent = '优先级 P';
       btnPriority.title = '选中地面业务后轮换调度优先级 P1 → P2 → P3；较高优先级先获得保底速率和剩余共享容量 (P)';
-      btnPriority.addEventListener('click', () => cycleSelectedDemandPriority());
+      btnPriority.addEventListener('click', () => {
+        cycleSelectedDemandPriority();
+        btnPriority?.blur();
+      });
 
       btnRemoveSelected = document.createElement('button');
       btnRemoveSelected.type = 'button';
       btnRemoveSelected.className = 'deck-ctrl-btn is-danger';
-      btnRemoveSelected.textContent = '断开链路 Del';
+      btnRemoveSelected.textContent = '断链 Del';
       btnRemoveSelected.title = '断开选中的一条链路；触屏也可使用此按钮';
       btnRemoveSelected.addEventListener('click', () => {
         if (selectedLinkId !== null) removeLinkById(selectedLinkId);
         updateDeckButtons();
+        btnRemoveSelected?.blur();
       });
 
       btnAo = document.createElement('button');
       btnAo.type = 'button';
       btnAo.className = 'deck-ctrl-btn is-gold';
-      btnAo.textContent = 'AO 稳定 Q';
+      btnAo.textContent = 'AO稳定 Q';
       btnAo.title = '稳定选中的地面光链路 6 秒，减轻湍流衰减；不能穿透云层或提升星间链路容量 (Q)';
-      btnAo.addEventListener('click', () => triggerAdaptiveOptics());
+      btnAo.addEventListener('click', () => {
+        triggerAdaptiveOptics();
+        btnAo?.blur();
+      });
 
       btnPrune = document.createElement('button');
       btnPrune.type = 'button';
       btnPrune.className = 'deck-ctrl-btn';
-      btnPrune.textContent = '清理失效 A';
+      btnPrune.textContent = '清受阻 A';
       btnPrune.title = '一键断开所有被云层遮挡或超视距的失效链路，腾出端口 (A)';
-      btnPrune.addEventListener('click', () => pruneBlockedLinks());
+      btnPrune.addEventListener('click', () => {
+        pruneBlockedLinks();
+        btnPrune?.blur();
+      });
 
       btnResetNet = document.createElement('button');
       btnResetNet.type = 'button';
       btnResetNet.className = 'deck-ctrl-btn is-danger';
-      btnResetNet.textContent = '重置光路 X';
-
-      for (const button of [btnPriority, btnRf, btnRemoveSelected, btnAo, btnPrune, btnResetNet]) {
-        button.style.minWidth = '0';
-        button.style.paddingInline = '6px';
-        button.style.fontSize = '10px';
-        button.style.whiteSpace = 'normal';
-        button.style.lineHeight = '1.1';
-        button.style.minHeight = '34px';
-      }
+      btnResetNet.textContent = '重置 X';
       btnResetNet.title = '断开所有当前链路重新规划网络拓扑 (X)';
       btnResetNet.addEventListener('click', () => {
         if (links.length > 0) {
@@ -1251,58 +1280,65 @@ export const zeroGLabGame: GameModule = {
           aoLinkId = null;
           aoTimer = 0;
           host.audio.playSwitch();
-          updateDeckButtons();
+          updateDeckButtons(true);
         }
+        btnResetNet?.blur();
       });
 
       deck.append(btnPriority, btnRf, btnRemoveSelected, btnAo, btnPrune, btnResetNet);
-      updateDeckButtons();
+      updateDeckButtons(true);
     }
 
-    function updateDeckButtons(): void {
+    function updateDeckButtons(force = false): void {
+      let selected: OpticalLink | undefined;
+      let blockedCnt = 0;
+      for (let i = 0; i < links.length; i++) {
+        const l = links[i];
+        if (l.id === selectedLinkId) selected = l;
+        if (l.blockedByRange || (l.blockedByCloud && l.mode === 'laser')) blockedCnt++;
+      }
+      const demand = selectedDemandNodeId ? getNode(selectedDemandNodeId)?.demand : null;
+      const groundSelected = Boolean(selected && canUseRf(selected));
+      const validAoSelection = Boolean(
+        turbulenceActive && selected && selected.mode === 'laser' && groundSelected
+      );
+      const aoActiveBucket = aoTimer > 0 && aoLinkId === selectedLinkId ? Math.round(aoTimer * 10) : 0;
+      const aoCdBucket = aoCooldown > 0 ? Math.ceil(aoCooldown) : 0;
+      const key = `${selectedLinkId ?? -1}|${selected?.mode ?? ''}|${groundSelected ? 1 : 0}|${demand ? `${demand.title}:${demand.priority}` : ''}|${validAoSelection ? 1 : 0}|${aoActiveBucket}|${aoCdBucket}|${blockedCnt}`;
+      if (!force && key === deckStateKey) return;
+      deckStateKey = key;
+
       if (btnRf) {
-        const selected = links.find((link) => link.id === selectedLinkId);
-        const groundSelected = Boolean(selected && canUseRf(selected));
         btnRf.disabled = !groundSelected;
         btnRf.className = selected?.mode === 'rf' ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn';
         btnRf.textContent = selected
-          ? `${selected.mode === 'rf' ? '选中段 RF' : '选中段 光'} · 切换 Space`
-          : '点选地面链路 · 切换光/RF';
+          ? `${selected.mode === 'rf' ? 'RF→光' : '光→RF'} Spc`
+          : '光/RF Spc';
       }
       if (btnRemoveSelected) {
         btnRemoveSelected.disabled = selectedLinkId === null;
       }
       if (btnPriority) {
-        const demand = selectedDemandNodeId ? getNode(selectedDemandNodeId)?.demand : null;
         btnPriority.disabled = !demand;
-        btnPriority.textContent = demand
-          ? `${demand.title} · P${demand.priority} → 调整优先级`
-          : '点选地面业务 · 调整优先级 P';
+        btnPriority.textContent = demand ? `P${demand.priority} 优先级 P` : '优先级 P';
       }
       if (btnAo) {
-        const selected = links.find((link) => link.id === selectedLinkId);
-        const validSelection = Boolean(
-          turbulenceActive && selected && selected.mode === 'laser' && isGroundLink(getNode(selected.a), getNode(selected.b))
-        );
         if (aoTimer > 0 && aoLinkId === selectedLinkId) {
           btnAo.className = 'deck-ctrl-btn is-active';
-          btnAo.textContent = `AO 稳定中 ${aoTimer.toFixed(1)}s`;
+          btnAo.textContent = `AO中 ${aoTimer.toFixed(1)}s`;
           btnAo.disabled = true;
         } else if (aoCooldown > 0) {
           btnAo.className = 'deck-ctrl-btn';
-          btnAo.textContent = `AO 冷却 ${Math.ceil(aoCooldown)}s`;
+          btnAo.textContent = `AO冷却 ${Math.ceil(aoCooldown)}s`;
           btnAo.disabled = true;
         } else {
           btnAo.className = 'deck-ctrl-btn is-gold';
-          btnAo.textContent = validSelection ? 'AO 稳定选中地面光链路 Q' : '先点选地面光链路 · AO Q';
-          btnAo.disabled = !validSelection;
+          btnAo.textContent = validAoSelection ? '启用AO Q' : 'AO稳定 Q';
+          btnAo.disabled = !validAoSelection;
         }
       }
       if (btnPrune) {
-        const blockedCnt = links.filter(
-          (l) => l.blockedByRange || (l.blockedByCloud && l.mode === 'laser')
-        ).length;
-        btnPrune.textContent = blockedCnt > 0 ? `清理受阻链路 A (${blockedCnt})` : '清理受阻链路 A';
+        btnPrune.textContent = blockedCnt > 0 ? `清受阻(${blockedCnt}) A` : '清受阻 A';
       }
     }
 
@@ -1404,6 +1440,11 @@ export const zeroGLabGame: GameModule = {
         });
       }
 
+      nodeById.clear();
+      for (let i = 0; i < nodes.length; i++) {
+        nodeById.set(nodes[i].id, nodes[i]);
+      }
+
       // Build Storm Clouds in Troposphere
       clouds = [];
       for (let i = 0; i < cfg.cloudCount; i++) {
@@ -1454,19 +1495,21 @@ export const zeroGLabGame: GameModule = {
         {
           id: 'm3',
           label: '缓存 / 截止状态',
-          value: `0.0 / ${cfg.cacheCapacityGb} GB · 待命`,
-          ratio: 1,
+          value: `0.0/${cfg.cacheCapacityGb}G · 待命`,
+          ratio: 0,
           status: 'nominal',
         },
         {
           id: 'm4',
-          label: '路由恢复 / 剩余时间',
-          value: `0 次 · ${Math.ceil(timeLeft)}s`,
+          label: '路由恢复 / 剩余',
+          value: `恢复0 · ${Math.ceil(timeLeft)}s`,
           ratio: 1,
           status: 'nominal',
         },
       ]);
 
+      hudSyncTimer = 0;
+      needsRender = true;
       buildTactileDeck();
     }
 
@@ -1475,7 +1518,7 @@ export const zeroGLabGame: GameModule = {
     // =========================================================================
 
     function getCanvasCoords(e: PointerEvent | MouseEvent): { x: number; y: number } {
-      const r = canvas.getBoundingClientRect();
+      const r = hi.getRect();
       return { x: e.clientX - r.left, y: e.clientY - r.top };
     }
 
@@ -1560,6 +1603,7 @@ export const zeroGLabGame: GameModule = {
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (finished || paused) return;
       const { x, y } = getCanvasCoords(e);
       pointerX = x;
       pointerY = y;
@@ -1569,11 +1613,15 @@ export const zeroGLabGame: GameModule = {
       const n = findNodeAt(x, y, 40);
       hoveredNodeId = n ? n.id : null;
       hoveredLinkId = !draggingFromId && !n ? (findLinkAt(x, y)?.id ?? null) : null;
-      canvas.style.cursor = draggingFromId
+      const nextCursor = draggingFromId
         ? 'crosshair'
         : hoveredNodeId || hoveredLinkId
         ? 'pointer'
         : 'default';
+      if (nextCursor !== lastCursor) {
+        lastCursor = nextCursor;
+        canvas.style.cursor = nextCursor;
+      }
     };
 
     const onPointerUp = (e: PointerEvent) => {
@@ -1797,12 +1845,7 @@ export const zeroGLabGame: GameModule = {
       residualNodeScratch.clear();
       for (let i = 0; i < nodes.length; i++) {
         const node = nodes[i];
-        let used = 0;
-        for (let j = 0; j < links.length; j++) {
-          const link = links[j];
-          if (link.activeFlow && (link.a === node.id || link.b === node.id)) used += link.throughputGbps;
-        }
-        residualNodeScratch.set(node.id, Math.max(0, node.maxThroughputGbps - used));
+        residualNodeScratch.set(node.id, node.maxThroughputGbps);
       }
 
       // 5. Allocate demand in stable priority/deadline order: minimum service first, then best effort.
@@ -1917,7 +1960,17 @@ export const zeroGLabGame: GameModule = {
         if (tags[i].life <= 0) tags.splice(i, 1);
       }
 
-      // Sync HUD Telemetry
+      // Throttled HUD Telemetry (~10 Hz) & dirty-checked tactile deck
+      hudSyncTimer += dt;
+      if (hudSyncTimer >= 0.1) {
+        hudSyncTimer = 0;
+        syncHudMetrics();
+      }
+      updateDeckButtons();
+    }
+
+    function syncHudMetrics(): void {
+      const cfg = getCfg();
       host.hud.updateMetric('m1', {
         value: `${transferredGb.toFixed(1)} / ${cfg.targetGb} GB`,
         ratio: clamp(transferredGb / cfg.targetGb, 0, 1),
@@ -1929,37 +1982,104 @@ export const zeroGLabGame: GameModule = {
         status: currentTotalGbps >= 8 ? 'nominal' : currentTotalGbps > 0 ? 'caution' : 'info',
       });
       host.hud.updateMetric('m3', {
-        value: `${cachedGb.toFixed(1)} / ${cfg.cacheCapacityGb} GB · ${droppedJobs ? `${droppedJobs} 项逾期` : '截止正常'}`,
+        value: `${cachedGb.toFixed(1)}/${cfg.cacheCapacityGb}G · ${droppedJobs ? `逾期${droppedJobs}` : '正常'}`,
         ratio: clamp(cachedGb / cfg.cacheCapacityGb, 0, 1),
         status: droppedJobs ? 'caution' : cachedGb > cfg.cacheCapacityGb * 0.8 ? 'caution' : 'nominal',
       });
       host.hud.updateMetric('m4', {
-        value: `业务恢复 ${serviceResumptions} 次 · ${Math.ceil(timeLeft)}s`,
+        value: `恢复${serviceResumptions} · ${Math.ceil(timeLeft)}s`,
         ratio: timeLeft / cfg.timeLimit,
         status: timeLeft <= 18 ? 'critical' : timeLeft <= 35 ? 'caution' : 'nominal',
       });
-      updateDeckButtons();
     }
 
     // =========================================================================
     // CANVAS RENDERING — ENDFIELD + SPACEX FUI MISSION-CONTROL ARCHITECTURE
     // =========================================================================
 
-    function ensureEarthCache(w: number, h: number, g: StageGeom): HTMLCanvasElement {
-      if (earthCacheCanvas && earthCacheW === w && earthCacheH === h) {
+    function ensureEarthCache(w: number, h: number, dpr: number, g: StageGeom): HTMLCanvasElement {
+      if (earthCacheCanvas && earthCacheW === w && earthCacheH === h && earthCacheDpr === dpr) {
         return earthCacheCanvas;
       }
       earthCacheW = w;
       earthCacheH = h;
+      earthCacheDpr = dpr;
       if (!earthCacheCanvas) {
         earthCacheCanvas = document.createElement('canvas');
       }
-      earthCacheCanvas.width = Math.max(1, Math.floor(w));
-      earthCacheCanvas.height = Math.max(1, Math.floor(h));
+      earthCacheCanvas.width = Math.max(1, Math.floor(w * dpr));
+      earthCacheCanvas.height = Math.max(1, Math.floor(h * dpr));
       const ectx = earthCacheCanvas.getContext('2d')!;
-      ectx.clearRect(0, 0, earthCacheCanvas.width, earthCacheCanvas.height);
+      ectx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ectx.clearRect(0, 0, w, h);
 
-      // 1. Tight, sharp atmospheric scattering rim (14px crisp band, zero muddy wide blue glow)
+      // 1. 1px Precision Telemetry Grid (pre-baked into DPR offscreen cache!)
+      ectx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      ectx.lineWidth = 1;
+      const step = 80;
+      const maxGy = g.y + g.h * 0.74;
+      ectx.beginPath();
+      for (let gx = Math.floor(g.x / step) * step + step; gx < g.x + g.w; gx += step) {
+        ectx.moveTo(gx, g.y);
+        ectx.lineTo(gx, maxGy);
+      }
+      for (let gy = Math.floor(g.y / step) * step + step; gy < maxGy; gy += step) {
+        ectx.moveTo(g.x, gy);
+        ectx.lineTo(g.x + g.w, gy);
+      }
+      ectx.stroke();
+
+      // 2. Concentric 1px Orbital Arcs + Left Altitude Ruler with 4px Ticks (pre-baked!)
+      const rulerX = Math.max(16, g.x + 2);
+      const rulerStartY = arcPointInto(g, g.tiangongR, -0.49, tmpPt).y;
+      const rulerEndY = arcPointInto(g, g.karmanR, -0.49, tmpPt2).y;
+
+      ectx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+      ectx.lineWidth = 1;
+      ectx.beginPath();
+      ectx.moveTo(rulerX, rulerStartY);
+      ectx.lineTo(rulerX, rulerEndY);
+      ectx.stroke();
+
+      const altFont = `600 13px ${FONT_MONO_CN}`;
+      const drawOrbitTrack = (
+        radius: number,
+        arcColor: string,
+        dash: number[],
+        tickColor: string,
+        labelColor: string,
+        labelText: string
+      ) => {
+        ectx.strokeStyle = arcColor;
+        ectx.setLineDash(dash);
+        ectx.beginPath();
+        ectx.arc(g.cx, g.earthCy, radius, -Math.PI * 0.68, -Math.PI * 0.32);
+        ectx.stroke();
+        ectx.setLineDash(DASH_NONE);
+
+        arcPointInto(g, radius, -0.49, tmpPt);
+        ectx.strokeStyle = tickColor;
+        ectx.beginPath();
+        ectx.moveTo(rulerX, tmpPt.y);
+        ectx.lineTo(rulerX + 5, tmpPt.y);
+        ectx.stroke();
+
+        const tw = measureCachedText(ectx, altFont, labelText);
+        ectx.fillStyle = 'rgba(9, 11, 14, 0.82)';
+        ectx.fillRect(rulerX + 7, tmpPt.y - 9, tw + 8, 18);
+        ectx.font = altFont;
+        ectx.textAlign = 'left';
+        ectx.textBaseline = 'middle';
+        ectx.fillStyle = labelColor;
+        ectx.fillText(labelText, rulerX + 11, tmpPt.y);
+      };
+
+      drawOrbitTrack(g.tiangongR, 'rgba(56, 189, 248, 0.22)', DASH_TG, 'rgba(56, 189, 248, 0.65)', 'rgba(255, 255, 255, 0.86)', '402 KM · 天宫轨');
+      drawOrbitTrack(g.leoOuterR, 'rgba(255, 255, 255, 0.09)', DASH_NONE, 'rgba(255, 255, 255, 0.44)', 'rgba(255, 255, 255, 0.78)', '780 KM · LEO-B');
+      drawOrbitTrack(g.leoInnerR, 'rgba(255, 255, 255, 0.09)', DASH_NONE, 'rgba(255, 255, 255, 0.44)', 'rgba(255, 255, 255, 0.78)', '550 KM · LEO-A');
+      drawOrbitTrack(g.karmanR, 'rgba(255, 255, 255, 0.11)', DASH_KARMAN, 'rgba(255, 255, 255, 0.38)', 'rgba(255, 255, 255, 0.72)', '100 KM · 大气顶界');
+
+      // 3. Tight, sharp atmospheric scattering rim (14px crisp band)
       const atm = ectx.createRadialGradient(
         g.cx,
         g.earthCy,
@@ -1978,13 +2098,13 @@ export const zeroGLabGame: GameModule = {
       ectx.closePath();
       ectx.fill();
 
-      // 2. Matte charcoal-obsidian Earth disc
+      // 4. Matte charcoal-obsidian Earth disc
       ectx.fillStyle = '#0C0F14';
       ectx.beginPath();
       ectx.arc(g.cx, g.earthCy, g.earthR, 0, Math.PI * 2);
       ectx.fill();
 
-      // 3. Clipped surface lat/long 1px graticules + fine horizon longitude scale ticks
+      // 5. Clipped surface lat/long 1px graticules + fine horizon longitude scale ticks
       ectx.save();
       ectx.beginPath();
       ectx.arc(g.cx, g.earthCy, g.earthR, 0, Math.PI * 2);
@@ -1997,35 +2117,35 @@ export const zeroGLabGame: GameModule = {
         ectx.arc(g.cx, g.earthCy, g.earthR - i * 44, -Math.PI * 0.72, -Math.PI * 0.28);
         ectx.stroke();
       }
+      ectx.beginPath();
       for (let m = -6; m <= 6; m++) {
         const ang = -Math.PI * 0.5 + m * 0.055;
         const cos = Math.cos(ang);
         const sin = Math.sin(ang);
-        ectx.beginPath();
         ectx.moveTo(g.cx + cos * (g.earthR - 170), g.earthCy + sin * (g.earthR - 170));
         ectx.lineTo(g.cx + cos * g.earthR, g.earthCy + sin * g.earthR);
-        ectx.stroke();
       }
+      ectx.stroke();
 
       // Fine horizon longitude ruler ticks along the Earth limb
-      const safeHalfW = Math.max(170, g.w * 0.5 - 118);
+      const safeHalfW = Math.max(170, g.w * 0.5 - 122);
       const halfSpanRad = Math.asin(clamp(safeHalfW / g.earthR, 0.08, 0.34));
-      ectx.strokeStyle = 'rgba(255, 255, 255, 0.26)';
+      ectx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
       ectx.beginPath();
-      for (let step = -24; step <= 24; step++) {
-        const norm = step / 48; // -0.5 .. 0.5
+      for (let stepIdx = -24; stepIdx <= 24; stepIdx++) {
+        const norm = stepIdx / 48;
         const theta = -Math.PI * 0.5 + norm * 2 * halfSpanRad;
         const cos = Math.cos(theta);
         const sin = Math.sin(theta);
-        const tickLen = step % 4 === 0 ? 7 : 3.5;
+        const tickLen = stepIdx % 4 === 0 ? 7 : 3.5;
         ectx.moveTo(g.cx + cos * g.earthR, g.earthCy + sin * g.earthR);
         ectx.lineTo(g.cx + cos * (g.earthR - tickLen), g.earthCy + sin * (g.earthR - tickLen));
       }
       ectx.stroke();
       ectx.restore();
 
-      // 4. Razor-sharp sunlit horizon rim hairline
-      ectx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+      // 6. Razor-sharp sunlit horizon rim hairline
+      ectx.strokeStyle = 'rgba(255, 255, 255, 0.58)';
       ectx.lineWidth = 1.4;
       ectx.beginPath();
       ectx.arc(g.cx, g.earthCy, g.earthR, -Math.PI * 0.72, -Math.PI * 0.28);
@@ -2034,8 +2154,8 @@ export const zeroGLabGame: GameModule = {
       return earthCacheCanvas;
     }
 
-    function drawStudioBackdropAndEarth(w: number, h: number, g: StageGeom): void {
-      // 1. Matte Deep-Space Charcoal (#090B0E), zero cheap blue gradient
+    function drawStudioBackdropAndEarth(w: number, h: number, dpr: number, g: StageGeom): void {
+      // 1. Matte Deep-Space Charcoal (#090B0E)
       ctx.fillStyle = '#090B0E';
       ctx.fillRect(0, 0, w, h);
 
@@ -2045,143 +2165,55 @@ export const zeroGLabGame: GameModule = {
         ctx.globalAlpha = 1;
       }
 
-      // 2. 1px Precision Telemetry Grid & Crosshair Marks (rgba(255,255,255,0.08))
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-      ctx.lineWidth = 1;
-      const step = 80;
-      const maxGy = g.y + g.h * 0.74;
-      ctx.beginPath();
-      for (let gx = Math.floor(g.x / step) * step + step; gx < g.x + g.w; gx += step) {
-        ctx.moveTo(gx, g.y);
-        ctx.lineTo(gx, maxGy);
-      }
-      for (let gy = Math.floor(g.y / step) * step + step; gy < maxGy; gy += step) {
-        ctx.moveTo(g.x, gy);
-        ctx.lineTo(g.x + g.w, gy);
-      }
-      ctx.stroke();
+      // 2. Single DPR blit for Earth limb + telemetry grid + orbital arcs + altitude ruler!
+      const earthImg = ensureEarthCache(w, h, dpr, g);
+      ctx.drawImage(earthImg, 0, 0, w, h);
 
-      // 3. Concentric 1px Orbital Arcs + Indented Left Altitude Ruler with 4px Ticks
-      const rulerX = Math.max(FUI_SAFE_MARGIN, g.x + 2);
-      const rulerStartY = arcPointInto(g, g.tiangongR, -0.49, tmpPt).y;
-      const rulerEndY = arcPointInto(g, g.karmanR, -0.49, tmpPt2).y;
-
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(rulerX, rulerStartY);
-      ctx.lineTo(rulerX, rulerEndY);
-      ctx.stroke();
-
-      ctx.font = '600 11.5px "JetBrains Mono", "Noto Sans SC", monospace';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-
-      // Track 1: Tiangong Orbit (402 KM)
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.18)';
-      ctx.setLineDash(DASH_TG);
-      ctx.beginPath();
-      ctx.arc(g.cx, g.earthCy, g.tiangongR, -Math.PI * 0.68, -Math.PI * 0.32);
-      ctx.stroke();
-      ctx.setLineDash(DASH_NONE);
-      arcPointInto(g, g.tiangongR, -0.49, tmpPt);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
-      ctx.beginPath();
-      ctx.moveTo(rulerX, tmpPt.y);
-      ctx.lineTo(rulerX + 4, tmpPt.y);
-      ctx.stroke();
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.56)';
-      ctx.fillText('402 KM · 天宫轨', rulerX + 8, tmpPt.y);
-
-      // Track 2: LEO-B (780 KM)
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-      ctx.beginPath();
-      ctx.arc(g.cx, g.earthCy, g.leoOuterR, -Math.PI * 0.68, -Math.PI * 0.32);
-      ctx.stroke();
-      arcPointInto(g, g.leoOuterR, -0.49, tmpPt);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
-      ctx.beginPath();
-      ctx.moveTo(rulerX, tmpPt.y);
-      ctx.lineTo(rulerX + 4, tmpPt.y);
-      ctx.stroke();
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
-      ctx.fillText('780 KM · LEO-B', rulerX + 8, tmpPt.y);
-
-      // Track 3: LEO-A (550 KM)
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-      ctx.beginPath();
-      ctx.arc(g.cx, g.earthCy, g.leoInnerR, -Math.PI * 0.68, -Math.PI * 0.32);
-      ctx.stroke();
-      arcPointInto(g, g.leoInnerR, -0.49, tmpPt);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
-      ctx.beginPath();
-      ctx.moveTo(rulerX, tmpPt.y);
-      ctx.lineTo(rulerX + 4, tmpPt.y);
-      ctx.stroke();
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
-      ctx.fillText('550 KM · LEO-A', rulerX + 8, tmpPt.y);
-
-      // Track 4: Karman Line (100 KM)
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-      ctx.setLineDash(DASH_KARMAN);
-      ctx.beginPath();
-      ctx.arc(g.cx, g.earthCy, g.karmanR, -Math.PI * 0.68, -Math.PI * 0.32);
-      ctx.stroke();
-      ctx.setLineDash(DASH_NONE);
-      arcPointInto(g, g.karmanR, -0.49, tmpPt);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
-      ctx.beginPath();
-      ctx.moveTo(rulerX, tmpPt.y);
-      ctx.lineTo(rulerX + 4, tmpPt.y);
-      ctx.stroke();
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
-      ctx.fillText('100 KM · 大气顶界', rulerX + 8, tmpPt.y);
-
-      // 4. Schematic atmospheric-turbulence band for the ground optical downlink.
+      // 3. Schematic atmospheric-turbulence band for the ground optical downlink
       if (turbulenceActive) {
         const bandY = g.y + g.h * 0.36;
-        ctx.fillStyle = aoTimer > 0 ? 'rgba(56, 189, 248, 0.05)' : 'rgba(255, 59, 48, 0.05)';
+        ctx.fillStyle = aoTimer > 0 ? 'rgba(56, 189, 248, 0.06)' : 'rgba(255, 59, 48, 0.06)';
         ctx.fillRect(g.x, bandY - 26, g.w, 52);
 
-        ctx.strokeStyle = aoTimer > 0 ? 'rgba(56, 189, 248, 0.4)' : 'rgba(255, 230, 0, 0.55)';
+        ctx.strokeStyle = aoTimer > 0 ? 'rgba(56, 189, 248, 0.42)' : 'rgba(255, 230, 0, 0.58)';
         ctx.lineWidth = 1;
+        ctx.beginPath();
         for (let k = -1; k <= 1; k++) {
-          ctx.beginPath();
-          for (let sx = g.x; sx <= g.x + g.w; sx += 24) {
+          for (let sx = g.x; sx <= g.x + g.w; sx += 28) {
             const wy = bandY + k * 12 + Math.sin(sx * 0.025 + elapsed * 7 + k) * (aoTimer > 0 ? 1.2 : 4.5);
             if (sx === g.x) ctx.moveTo(sx, wy);
             else ctx.lineTo(sx, wy);
           }
-          ctx.stroke();
         }
-        ctx.fillStyle = aoTimer > 0 ? '#38BDF8' : '#FFE600';
-        ctx.font = '700 12px "JetBrains Mono", "Noto Sans SC", monospace';
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'bottom';
-        ctx.fillText(
+        ctx.stroke();
+
+        drawFuiTag(
+          ctx,
+          w - g.x,
+          bandY - 38,
           aoTimer > 0
             ? `AO 已稳定选中地面段 // ${aoTimer.toFixed(1)}s`
             : `[!] 地面光学湍流 // 选中地面光链路后按 Q 启用 AO`,
-          w - FUI_SAFE_MARGIN,
-          bandY - 29
+          aoTimer > 0 ? '#38BDF8' : '#FFE600',
+          'right',
+          `700 13.5px ${FONT_MONO_CN}`,
+          0.88,
+          aoTimer > 0 ? '#38BDF8' : '#FFE600'
         );
       }
 
-      // 5. Pre-baked Earth Limb + Live Longitude Degree Labels
-      const earthImg = ensureEarthCache(w, h, g);
-      ctx.drawImage(earthImg, 0, 0, w, h);
-
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
-      ctx.font = '500 10.5px "JetBrains Mono", monospace';
+      // 4. Live Longitude Degree Labels along Earth limb (skip near ground beacons)
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.70)';
+      ctx.font = `600 12.5px ${FONT_MONO_CN}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'top';
       for (let i = 0; i < LONGITUDE_TICKS.length; i++) {
         const dg = LONGITUDE_TICKS[i];
-        arcPointInto(g, g.earthR - 10, dg.pos, tmpPt);
+        arcPointInto(g, g.earthR - 12, dg.pos, tmpPt);
         let overlapsNode = false;
         for (let j = 0; j < nodes.length; j++) {
           const n = nodes[j];
-          if (n.kind === 'ground' && Math.abs(n.x - tmpPt.x) < 42 && Math.abs(n.y - tmpPt.y) < 36) {
+          if (n.kind === 'ground' && Math.abs(n.x - tmpPt.x) < 62 && Math.abs(n.y - tmpPt.y) < 42) {
             overlapsNode = true;
             break;
           }
@@ -2193,21 +2225,6 @@ export const zeroGLabGame: GameModule = {
     }
 
     function drawStormClouds(g: StageGeom): void {
-      const outerHatch = getHatchingPattern(
-        ctx,
-        'rgba(255, 59, 48, 0.34)',
-        10,
-        1.1,
-        'rgba(255, 59, 48, 0.04)'
-      );
-      const innerHatch = getHatchingPattern(
-        ctx,
-        'rgba(255, 59, 48, 0.56)',
-        6,
-        1.2,
-        'rgba(255, 59, 48, 0.08)'
-      );
-
       for (let i = 0; i < clouds.length; i++) {
         const cr = computeCloudCanvasRect(g, clouds[i]);
         const outerRx = cr.rx * 0.92;
@@ -2218,15 +2235,15 @@ export const zeroGLabGame: GameModule = {
         ctx.save();
         ctx.translate(cr.x, cr.y);
 
-        // 1. 45-degree Hatched Optical Attenuation Zone (zero radial gradients)
-        if (outerHatch) {
-          ctx.fillStyle = outerHatch;
+        // 1. 45-degree Hatched Optical Attenuation Zone (cached patterns!)
+        if (stormOuterHatch) {
+          ctx.fillStyle = stormOuterHatch;
           ctx.beginPath();
           ctx.ellipse(0, 0, outerRx, outerRy, 0, 0, Math.PI * 2);
           ctx.fill();
         }
-        if (innerHatch) {
-          ctx.fillStyle = innerHatch;
+        if (stormInnerHatch) {
+          ctx.fillStyle = stormInnerHatch;
           ctx.beginPath();
           ctx.ellipse(0, 0, innerRx, innerRy, 0, 0, Math.PI * 2);
           ctx.fill();
@@ -2247,31 +2264,21 @@ export const zeroGLabGame: GameModule = {
         ctx.stroke();
         ctx.setLineDash(DASH_NONE);
 
-        // 3. CAD-style 45-degree leader warning callout (no rounded box!)
+        // 3. CAD-style 45-degree leader warning callout with dark backing scrim
         const anchorX = outerRx * 0.42;
         const anchorY = -outerRy * 0.78;
-        const flipLeft = cr.x + anchorX + 145 > g.x + g.w;
-        const elbowX = anchorX + (flipLeft ? -14 : 14);
-        const elbowY = anchorY - 14;
-        const lineEndX = elbowX + (flipLeft ? -120 : 120);
-
-        ctx.strokeStyle = '#FF3B30';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(anchorX, anchorY);
-        ctx.lineTo(elbowX, elbowY);
-        ctx.lineTo(lineEndX, elbowY);
-        ctx.stroke();
-
-        ctx.fillStyle = '#FF3B30';
-        ctx.fillRect(anchorX - 1.5, anchorY - 1.5, 3, 3);
-        ctx.font = '700 12px "JetBrains Mono", "Noto Sans SC", monospace';
-        ctx.textAlign = flipLeft ? 'right' : 'left';
-        ctx.textBaseline = 'bottom';
-        ctx.fillText(
+        const flipLeft = cr.x + anchorX + 185 > g.x + g.w;
+        drawFuiLeader(
+          ctx,
+          flipLeft ? -anchorX : anchorX,
+          anchorY,
+          flipLeft ? -14 : 14,
+          -14,
+          126,
+          '#FF3B30',
           physicsOverlay ? '[!] 雷暴带 · 光学衰减区' : '[!] 雷暴衰减',
-          elbowX + (flipLeft ? -4 : 4),
-          elbowY - 3
+          '#FF554A',
+          `700 13px ${FONT_MONO_CN}`
         );
 
         ctx.restore();
@@ -2279,7 +2286,41 @@ export const zeroGLabGame: GameModule = {
     }
 
     function drawOpticalLinks(g: StageGeom): void {
-      // 1. Existing Links
+      // Pass A (source-over): blocked laser links + RF base dashed lines
+      for (let i = 0; i < links.length; i++) {
+        const l = links[i];
+        const a = getNode(l.a);
+        const b = getNode(l.b);
+        if (!a || !b) continue;
+        const isHovered = l.id === hoveredLinkId;
+        const isLaser = l.mode === 'laser';
+        const blocked = l.blockedByRange || (l.blockedByCloud && isLaser);
+
+        if (isLaser && blocked) {
+          ctx.strokeStyle = '#FF3B30';
+          ctx.lineWidth = isHovered ? 2.2 : 1.4;
+          ctx.setLineDash(DASH_BLOCKED);
+          ctx.lineDashOffset = -elapsed * 24;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+        } else if (!isLaser) {
+          ctx.strokeStyle = isHovered ? '#FF3B30' : 'rgba(255, 230, 0, 0.82)';
+          ctx.lineWidth = isHovered ? 2.2 : 1.5;
+          ctx.setLineDash(DASH_RF);
+          ctx.lineDashOffset = -elapsed * 40;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+        }
+      }
+      ctx.setLineDash(DASH_NONE);
+      ctx.lineDashOffset = 0;
+
+      // Pass B (single batched 'lighter' blend mode switch for all active beams!)
+      ctx.globalCompositeOperation = 'lighter';
       for (let i = 0; i < links.length; i++) {
         const l = links[i];
         const a = getNode(l.a);
@@ -2289,122 +2330,99 @@ export const zeroGLabGame: GameModule = {
         const isSelected = l.id === selectedLinkId;
         const aoActive = l.id === aoLinkId && aoTimer > 0;
         const isLaser = l.mode === 'laser';
-        const blocked = l.blockedByRange || (l.blockedByCloud && isLaser);
 
         if (isLaser) {
-          if (blocked) {
-            ctx.strokeStyle = '#FF3B30';
-            ctx.lineWidth = isHovered ? 2 : 1.2;
-            ctx.setLineDash(DASH_BLOCKED);
-            ctx.lineDashOffset = -elapsed * 24;
+          if (l.blockedByRange || l.blockedByCloud) continue;
+          // Layer 1: Low-opacity wide beam halo
+          ctx.strokeStyle = isHovered
+            ? 'rgba(255, 59, 48, 0.25)'
+            : aoActive || isSelected
+            ? 'rgba(255, 230, 0, 0.18)'
+            : l.activeFlow
+            ? 'rgba(56, 189, 248, 0.20)'
+            : 'rgba(56, 189, 248, 0.10)';
+          ctx.lineWidth = l.activeFlow ? (aoActive ? 7 : 5.5) : isSelected ? 4.4 : 3.2;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+
+          // Layer 2: 1.2px pure white core line
+          ctx.strokeStyle = isHovered
+            ? '#FF3B30'
+            : l.activeFlow
+            ? 'rgba(255, 255, 255, 0.94)'
+            : 'rgba(255, 255, 255, 0.48)';
+          ctx.lineWidth = isHovered ? 2 : 1.2;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+
+          // Layer 3: Dynamic lineDashOffset data pulse stream
+          if (l.throughputGbps > 0.5) {
+            const pulseSpeed = l.activeFlow ? 115 : 34;
+            ctx.strokeStyle = aoActive ? '#FFE600' : '#38BDF8';
+            ctx.lineWidth = l.activeFlow ? 2.4 : 1.6;
+            ctx.lineCap = 'round';
+            ctx.setLineDash(DASH_LASER_PULSE);
+            ctx.lineDashOffset = -elapsed * pulseSpeed;
             ctx.beginPath();
             ctx.moveTo(a.x, a.y);
             ctx.lineTo(b.x, b.y);
             ctx.stroke();
             ctx.setLineDash(DASH_NONE);
             ctx.lineDashOffset = 0;
-          } else {
-            // 3-layer additive 'lighter' optical beam (zero shadowBlur, zero per-frame gradients)
-            ctx.globalCompositeOperation = 'lighter';
-
-            // Layer 1: Low-opacity wide beam halo
-            ctx.strokeStyle = isHovered
-              ? 'rgba(255, 59, 48, 0.25)'
-              : aoActive || isSelected
-              ? 'rgba(255, 230, 0, 0.16)'
-              : l.activeFlow
-              ? 'rgba(56, 189, 248, 0.18)'
-              : 'rgba(56, 189, 248, 0.09)';
-            ctx.lineWidth = l.activeFlow ? (aoActive ? 7 : 5.5) : isSelected ? 4.2 : 3.2;
-            ctx.beginPath();
-            ctx.moveTo(a.x, a.y);
-            ctx.lineTo(b.x, b.y);
-            ctx.stroke();
-
-            // Layer 2: 1.2px pure white core line
-            ctx.strokeStyle = isHovered
-              ? '#FF3B30'
-              : l.activeFlow
-              ? 'rgba(255, 255, 255, 0.94)'
-              : 'rgba(255, 255, 255, 0.46)';
-            ctx.lineWidth = isHovered ? 2 : 1.2;
-            ctx.beginPath();
-            ctx.moveTo(a.x, a.y);
-            ctx.lineTo(b.x, b.y);
-            ctx.stroke();
-
-            // Layer 3: Dynamic lineDashOffset data pulse stream
-            if (l.throughputGbps > 0.5) {
-              const pulseSpeed = l.activeFlow ? 115 : 34;
-              ctx.strokeStyle = aoActive ? '#FFE600' : '#38BDF8';
-              ctx.lineWidth = l.activeFlow ? 2.4 : 1.6;
-              ctx.lineCap = 'round';
-              ctx.setLineDash(DASH_LASER_PULSE);
-              ctx.lineDashOffset = -elapsed * pulseSpeed;
-              ctx.beginPath();
-              ctx.moveTo(a.x, a.y);
-              ctx.lineTo(b.x, b.y);
-              ctx.stroke();
-              ctx.setLineDash(DASH_NONE);
-              ctx.lineDashOffset = 0;
-              ctx.lineCap = 'butt';
-            }
-
-            ctx.globalCompositeOperation = 'source-over';
+            ctx.lineCap = 'butt';
           }
-        } else {
-          // All-Weather Microwave RF Backup (#FFE600 industrial yellow)
-          ctx.strokeStyle = isHovered ? '#FF3B30' : 'rgba(255, 230, 0, 0.78)';
-          ctx.lineWidth = isHovered ? 2 : 1.3;
-          ctx.setLineDash(DASH_RF);
-          ctx.lineDashOffset = -elapsed * 40;
+        } else if (!l.blockedByRange) {
+          ctx.strokeStyle = 'rgba(255, 230, 0, 0.34)';
+          ctx.lineWidth = 3.5;
+          ctx.setLineDash(DASH_RF_PULSE);
+          ctx.lineDashOffset = -elapsed * 72;
           ctx.beginPath();
           ctx.moveTo(a.x, a.y);
           ctx.lineTo(b.x, b.y);
           ctx.stroke();
-
-          if (!l.blockedByRange) {
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.strokeStyle = 'rgba(255, 230, 0, 0.32)';
-            ctx.lineWidth = 3.5;
-            ctx.setLineDash(DASH_RF_PULSE);
-            ctx.lineDashOffset = -elapsed * 72;
-            ctx.beginPath();
-            ctx.moveTo(a.x, a.y);
-            ctx.lineTo(b.x, b.y);
-            ctx.stroke();
-            ctx.globalCompositeOperation = 'source-over';
-          }
           ctx.setLineDash(DASH_NONE);
           ctx.lineDashOffset = 0;
         }
+      }
+      ctx.globalCompositeOperation = 'source-over';
 
-        // FUI Midpoint Engineering Leader (zero rounded box!)
+      // Pass C (source-over): Midpoint engineering callout leaders
+      for (let i = 0; i < links.length; i++) {
+        const l = links[i];
+        const a = getNode(l.a);
+        const b = getNode(l.b);
+        if (!a || !b) continue;
+        const isHovered = l.id === hoveredLinkId;
+        const isSelected = l.id === selectedLinkId;
+        const aoActive = l.id === aoLinkId && aoTimer > 0;
+        const blocked = l.blockedByRange || (l.blockedByCloud && l.mode === 'laser');
+
         if (physicsOverlay || isHovered || isSelected || blocked) {
           const mx = (a.x + b.x) * 0.5;
           const my = (a.y + b.y) * 0.5;
           const txt = isHovered || isSelected
-            ? `[${l.mode === 'rf' ? 'RF' : '光'}] ${l.throughputGbps.toFixed(1)} / ${l.capacityGbps.toFixed(1)} Gbps · 点击选中`
+            ? `[${l.mode === 'rf' ? 'RF' : '光'}] ${l.throughputGbps.toFixed(1)}/${l.capacityGbps.toFixed(1)} Gbps`
             : blocked
             ? '[!] 无可用窗口/云遮'
-            : `${l.throughputGbps.toFixed(1)} / ${l.capacityGbps.toFixed(1)} Gbps`;
-          const col = blocked ? '#FF3B30' : aoActive || isSelected ? '#FFE600' : '#FFFFFF';
-          const ex = mx + 11;
-          const ey = my - 11;
-
-          ctx.strokeStyle = col;
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.moveTo(mx, my);
-          ctx.lineTo(ex, ey);
-          ctx.lineTo(ex + 82, ey);
-          ctx.stroke();
-
-          ctx.fillStyle = col;
-          ctx.font = '700 11.5px "JetBrains Mono", "Noto Sans SC", monospace';
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'bottom';
-          ctx.fillText(txt, ex + 3, ey - 2);
+            : `${l.throughputGbps.toFixed(1)}/${l.capacityGbps.toFixed(1)} Gbps`;
+          const col = blocked ? '#FF554A' : aoActive || isSelected ? '#FFE600' : '#FFFFFF';
+          const flipL = mx + 175 > g.x + g.w;
+          drawFuiLeader(
+            ctx,
+            mx,
+            my,
+            flipL ? -12 : 12,
+            -12,
+            106,
+            col,
+            txt,
+            col,
+            `700 13px ${FONT_MONO_CN}`
+          );
         }
       }
 
@@ -2423,7 +2441,7 @@ export const zeroGLabGame: GameModule = {
           const previewCol = invalid ? '#FF3B30' : occluded ? '#FF3B30' : '#38BDF8';
 
           ctx.strokeStyle = previewCol;
-          ctx.lineWidth = 1.5;
+          ctx.lineWidth = 1.6;
           ctx.setLineDash(DASH_PREVIEW);
           ctx.beginPath();
           ctx.moveTo(origin.x, origin.y);
@@ -2434,7 +2452,7 @@ export const zeroGLabGame: GameModule = {
           if (snapTarget) {
             ctx.save();
             ctx.translate(snapTarget.x, snapTarget.y);
-            drawCornerBrackets(ctx, 24, 24, 7, invalid ? '#FF3B30' : '#FFE600', 1.4);
+            drawCornerBrackets(ctx, 24, 24, 7, invalid ? '#FF3B30' : '#FFE600', 1.5);
             ctx.restore();
           }
 
@@ -2444,29 +2462,28 @@ export const zeroGLabGame: GameModule = {
             const hint = invalid
               ? '[×] 无法连接'
               : occluded
-              ? '[!] 地面光链路云衰减 · 可建链后选中切 RF'
-              : '建立光学链路 · 容量受共享瓶颈限制';
-
-            ctx.strokeStyle = previewCol;
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.moveTo(mx, my);
-            ctx.lineTo(mx + 12, my - 14);
-            ctx.lineTo(mx + 170, my - 14);
-            ctx.stroke();
-
-            ctx.fillStyle = previewCol;
-            ctx.font = '700 11.5px "JetBrains Mono", "Noto Sans SC", monospace';
-            ctx.textAlign = 'left';
-            ctx.textBaseline = 'bottom';
-            ctx.fillText(hint, mx + 15, my - 17);
+              ? '[!] 地面光链路云遮 · 建链后按 Space 切 RF'
+              : '建立光学链路 · 共享容量自动分配';
+            const flipL = mx + 240 > g.x + g.w;
+            drawFuiLeader(
+              ctx,
+              mx,
+              my,
+              flipL ? -14 : 14,
+              -14,
+              186,
+              previewCol,
+              hint,
+              previewCol === '#FF3B30' ? '#FF554A' : previewCol,
+              `700 13px ${FONT_MONO_CN}`
+            );
           }
         }
       }
     }
 
-    function drawNodes(g: StageGeom): void {
-      const { width } = hi.getSize();
+    function drawNodes(w: number, g: StageGeom): void {
+      const rightHudSafe = w - 344;
       for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
         const isSelected = n.id === selectedNodeId || n.id === draggingFromId;
@@ -2488,7 +2505,7 @@ export const zeroGLabGame: GameModule = {
           }
 
           // Radar tick ring & Corner Brackets around Tiangong sprite
-          const bracketCol = isSelected || isHovered ? '#FFE600' : aoTimer > 0 ? '#38BDF8' : 'rgba(255, 255, 255, 0.42)';
+          const bracketCol = isSelected || isHovered ? '#FFE600' : aoTimer > 0 ? '#38BDF8' : 'rgba(255, 255, 255, 0.45)';
           drawRadarTickRing(
             ctx,
             45,
@@ -2542,35 +2559,26 @@ export const zeroGLabGame: GameModule = {
           ctx.arc(0, 0, 2, 0, Math.PI * 2);
           ctx.fill();
 
-          // FUI 45-degree engineering leader callout (no dark rounded box!)
-          const lx1 = 44;
-          const ly1 = -24;
-          const lx2 = 64;
-          const ly2 = -44;
-          ctx.strokeStyle = bracketCol;
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.moveTo(lx1, ly1);
-          ctx.lineTo(lx2, ly2);
-          ctx.lineTo(lx2 + 166, ly2);
-          ctx.stroke();
-          ctx.fillStyle = bracketCol;
-          ctx.fillRect(lx1 - 1.5, ly1 - 1.5, 3, 3);
-
-          ctx.fillStyle = '#FFFFFF';
-          ctx.font = '700 13px "JetBrains Mono", "Noto Sans SC", monospace';
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'bottom';
-          ctx.fillText(`天宫主站 // 端口 ${usedPorts}/${n.maxPorts} · 汇聚 ${n.maxThroughputGbps}G`, lx2 + 4, ly2 - 3);
-
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
-          ctx.font = '600 11px "JetBrains Mono", "Noto Sans SC", monospace';
-          ctx.textBaseline = 'top';
-          ctx.fillText('402 KM · 轨道光联枢纽', lx2 + 4, ly2 + 3);
+          // FUI 45-degree engineering leader callout (crisp scrim, clears Top-Right HUD)
+          drawFuiLeader(
+            ctx,
+            44,
+            -20,
+            18,
+            -16,
+            196,
+            bracketCol,
+            `天宫主站 // 端口 ${usedPorts}/${n.maxPorts} · ${n.maxThroughputGbps}G`,
+            '#FFFFFF',
+            `700 13.5px ${FONT_MONO_CN}`,
+            '402 KM · 轨道光联枢纽',
+            'rgba(255, 255, 255, 0.82)',
+            `600 12.5px ${FONT_MONO_CN}`
+          );
         } else if (n.kind === 'relay') {
-          // Orbital motion vector tick (1px hairline, zero gradient allocation)
+          // Orbital motion vector tick
           const dir = (n.orbitSpeed ?? 0) >= 0 ? -1 : 1;
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
           ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.moveTo(dir * 18, 0);
@@ -2584,7 +2592,7 @@ export const zeroGLabGame: GameModule = {
               ? '#FFE600'
               : active
               ? '#38BDF8'
-              : 'rgba(255, 255, 255, 0.34)';
+              : 'rgba(255, 255, 255, 0.36)';
           drawRadarTickRing(
             ctx,
             24,
@@ -2631,34 +2639,24 @@ export const zeroGLabGame: GameModule = {
             ctx.fillRect(px - 2, 10, 4, 4);
           }
 
-          // FUI 45-degree engineering leader callout (auto-flips near right viewport edge)
-          const flipLeft = n.x + 150 > width - FUI_SAFE_MARGIN;
-          const ax = flipLeft ? -20 : 20;
-          const ay = -11;
-          const ex = flipLeft ? -34 : 34;
-          const ey = -25;
-          const endX = flipLeft ? ex - 108 : ex + 108;
-
-          ctx.strokeStyle = satBracketCol;
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.moveTo(ax, ay);
-          ctx.lineTo(ex, ey);
-          ctx.lineTo(endX, ey);
-          ctx.stroke();
-          ctx.fillStyle = satBracketCol;
-          ctx.fillRect(ax - 1.5, ay - 1.5, 3, 3);
-
-          ctx.fillStyle = '#FFFFFF';
-          ctx.font = '700 12px "JetBrains Mono", "Noto Sans SC", monospace';
-          ctx.textAlign = flipLeft ? 'right' : 'left';
-          ctx.textBaseline = 'bottom';
-          ctx.fillText(`${n.label} [${usedPorts}/${n.maxPorts}] · ${n.maxThroughputGbps}G`, ex + (flipLeft ? -3 : 3), ey - 2);
-
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
-          ctx.font = '500 10.5px "JetBrains Mono", "Noto Sans SC", monospace';
-          ctx.textBaseline = 'top';
-          ctx.fillText(n.orbitTier === 0 ? '550 KM · 近地轨道 A' : '780 KM · 近地轨道 B', ex + (flipLeft ? -3 : 3), ey + 2);
+          // FUI 45-degree engineering leader callout (auto-flips clear of right edge & Top-Right HUD)
+          const rightLimit = n.y < g.y + 72 ? rightHudSafe : w - g.x;
+          const flipLeft = n.x + 210 > rightLimit;
+          drawFuiLeader(
+            ctx,
+            flipLeft ? -20 : 20,
+            -11,
+            flipLeft ? -14 : 14,
+            -14,
+            136,
+            satBracketCol,
+            `${n.label} [${usedPorts}/${n.maxPorts}] · ${n.maxThroughputGbps}G`,
+            '#FFFFFF',
+            `700 13px ${FONT_MONO_CN}`,
+            n.orbitTier === 0 ? '550 KM · 近地轨道 A' : '780 KM · 近地轨道 B',
+            'rgba(255, 255, 255, 0.78)',
+            `600 12.5px ${FONT_MONO_CN}`
+          );
         } else {
           // ---- Ground / Aviation / Maritime Minimal Geometric Beacon ----
           const d = n.demand;
@@ -2672,16 +2670,16 @@ export const zeroGLabGame: GameModule = {
               ? '#FF3B30'
               : d
               ? '#38BDF8'
-              : 'rgba(255, 255, 255, 0.65)';
+              : 'rgba(255, 255, 255, 0.72)';
 
-          // Active demand expanding diamond/circle ping
+          // Active demand expanding diamond ping
           if (d) {
             const ringR = 14 + ((elapsed * 20 + n.pulsePhase * 4) % 16);
             const alpha = clamp(1 - (ringR - 14) / 16, 0, 1);
             ctx.strokeStyle = urgent
               ? `rgba(255, 59, 48, ${(alpha * 0.85).toFixed(2)})`
               : `rgba(56, 189, 248, ${(alpha * 0.68).toFixed(2)})`;
-            ctx.lineWidth = 1;
+            ctx.lineWidth = 1.1;
             ctx.beginPath();
             ctx.moveTo(0, -ringR);
             ctx.lineTo(ringR, 0);
@@ -2692,13 +2690,13 @@ export const zeroGLabGame: GameModule = {
           }
 
           if (isSelected || isHovered) {
-            drawCornerBrackets(ctx, 17, 17, 5, '#FFE600', 1.3);
+            drawCornerBrackets(ctx, 17, 17, 5, '#FFE600', 1.4);
           }
 
           // Minimal Geometric Triangle (fixed ground) or Diamond (airliner / ship)
-          ctx.fillStyle = 'rgba(9, 11, 14, 0.88)';
+          ctx.fillStyle = 'rgba(9, 11, 14, 0.90)';
           ctx.strokeStyle = beaconCol;
-          ctx.lineWidth = d || isSelected || isHovered ? 1.5 : 1.1;
+          ctx.lineWidth = d || isSelected || isHovered ? 1.6 : 1.2;
           ctx.beginPath();
           if (n.icon === 'plane' || n.icon === 'ship') {
             ctx.moveTo(0, -11);
@@ -2720,54 +2718,63 @@ export const zeroGLabGame: GameModule = {
           ctx.arc(0, n.icon === 'plane' || n.icon === 'ship' ? 0 : 1.5, 2.3, 0, Math.PI * 2);
           ctx.fill();
 
-          // FUI Engineering Readout below beacon (no rounded box! clamped inside 24px margin)
-          const stemX = 0;
-          const labelW = 148;
-          const minOff = FUI_SAFE_MARGIN + labelW * 0.5 - n.x;
-          const maxOff = width - FUI_SAFE_MARGIN - labelW * 0.5 - n.x;
+          // Crisp Matte FUI Engineering Card below beacon (all fonts >= 12.5-13.5px!)
+          const labelW = d ? 188 : 132;
+          const cardH = d ? 70 : 24;
+          const minOff = g.x + labelW * 0.5 - n.x;
+          const maxOff = w - g.x - labelW * 0.5 - n.x;
           const offsetX = clamp(0, minOff, maxOff);
-          const ruleY = 21;
+          const ruleY = 19;
 
-          ctx.strokeStyle = d ? beaconCol : 'rgba(255, 255, 255, 0.28)';
+          ctx.fillStyle = 'rgba(9, 11, 14, 0.88)';
+          ctx.fillRect(offsetX - labelW * 0.5, ruleY, labelW, cardH);
+
+          ctx.strokeStyle = d ? beaconCol : 'rgba(255, 255, 255, 0.34)';
           ctx.lineWidth = 1;
           ctx.beginPath();
-          ctx.moveTo(stemX, 11);
+          ctx.moveTo(0, 11);
           ctx.lineTo(offsetX, ruleY);
           ctx.moveTo(offsetX - labelW * 0.5, ruleY);
           ctx.lineTo(offsetX + labelW * 0.5, ruleY);
           ctx.stroke();
 
           ctx.fillStyle = '#FFFFFF';
-          ctx.font = '700 12.5px "Chakra Petch", "Noto Sans SC", sans-serif';
+          ctx.font = `700 13.5px ${FONT_UI_CN}`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'top';
-          ctx.fillText(n.label, offsetX, ruleY + 5);
+          ctx.fillText(n.label, offsetX, ruleY + 4);
 
           if (d) {
-            ctx.fillStyle = d.deadlineMissed ? '#FF3B30' : d.serviceClass === 'critical' ? '#FFE600' : d.serviceClass === 'urgent' ? '#FF9F43' : '#38BDF8';
-            ctx.font = '600 11px "JetBrains Mono", "Noto Sans SC", monospace';
+            ctx.fillStyle = d.deadlineMissed
+              ? '#FF554A'
+              : d.serviceClass === 'critical'
+                ? '#FFE600'
+                : d.serviceClass === 'urgent'
+                  ? '#FF9F43'
+                  : '#38BDF8';
+            ctx.font = `700 13px ${FONT_MONO_CN}`;
             ctx.fillText(`${d.title} ${d.doneGb.toFixed(1)}/${d.totalGb}G`, offsetX, ruleY + 23);
 
             const serviceLabel = d.serviceClass === 'critical' ? '关键' : d.serviceClass === 'urgent' ? '应急' : '批量';
-            ctx.fillStyle = d.deadlineMissed ? '#FF3B30' : 'rgba(255,255,255,0.72)';
-            ctx.font = '600 9px "JetBrains Mono", "Noto Sans SC", monospace';
+            ctx.fillStyle = d.deadlineMissed ? '#FF554A' : 'rgba(255, 255, 255, 0.86)';
+            ctx.font = `600 12.5px ${FONT_MONO_CN}`;
             ctx.fillText(
-              `${serviceLabel} P${d.priority} · ${d.allocatedGbps.toFixed(1)}/${d.desiredRateGbps}G · ${d.deadlineMissed ? '逾期·缓存保留' : `${Math.ceil(d.patience)}s 截止`}`,
+              `${serviceLabel}P${d.priority} · ${d.allocatedGbps.toFixed(1)}/${d.desiredRateGbps}G · ${d.deadlineMissed ? '逾期' : `${Math.ceil(d.patience)}s`}`,
               offsetX,
-              ruleY + 36
+              ruleY + 41
             );
 
             const bx = offsetX - labelW * 0.5 + 8;
             const bw = labelW - 16;
-            const by = ruleY + 47;
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
-            ctx.fillRect(bx, by, bw, 2.5);
+            const by = ruleY + 59;
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+            ctx.fillRect(bx, by, bw, 3);
             ctx.fillStyle = '#38BDF8';
-            ctx.fillRect(bx, by, bw * clamp(d.doneGb / d.totalGb, 0, 1), 2.5);
+            ctx.fillRect(bx, by, bw * clamp(d.doneGb / d.totalGb, 0, 1), 3);
 
             const pratio = clamp(d.patience / d.maxPatience, 0, 1);
-            ctx.fillStyle = pratio > 0.4 ? 'rgba(255,255,255,0.65)' : pratio > 0.22 ? '#FFE600' : '#FF3B30';
-            ctx.fillRect(bx, by + 4.5, bw * pratio, 1.5);
+            ctx.fillStyle = pratio > 0.4 ? 'rgba(255,255,255,0.72)' : pratio > 0.22 ? '#FFE600' : '#FF3B30';
+            ctx.fillRect(bx, by + 5, bw * pratio, 2);
           }
         }
 
@@ -2775,46 +2782,73 @@ export const zeroGLabGame: GameModule = {
       }
     }
 
-    function drawFloatingTags(): void {
+    function drawFloatingTags(w: number): void {
       particles.draw(ctx);
       if (tags.length === 0) return;
       ctx.save();
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'bottom';
-      ctx.font = '700 12.5px "JetBrains Mono", "Noto Sans SC", monospace';
       for (let i = 0; i < tags.length; i++) {
         const tg = tags[i];
         const a = clamp(tg.life / (tg.maxLife * 0.45), 0, 1);
         ctx.globalAlpha = a;
-        const tw = ctx.measureText(tg.text).width + 14;
-        ctx.strokeStyle = tg.color;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(tg.x - tw * 0.5, tg.y + 4);
-        ctx.lineTo(tg.x + tw * 0.5, tg.y + 4);
-        ctx.stroke();
-        ctx.fillStyle = tg.color;
-        ctx.fillText(tg.text, tg.x, tg.y);
+        const clampedX = clamp(tg.x, FUI_SAFE_MARGIN + 110, w - FUI_SAFE_MARGIN - 110);
+        drawFuiTag(
+          ctx,
+          clampedX,
+          tg.y - 6,
+          tg.text,
+          tg.color,
+          'center',
+          `700 13.5px ${FONT_MONO_CN}`,
+          0.88,
+          tg.color
+        );
       }
       ctx.restore();
     }
 
     function renderFrame(): void {
       const { width, height } = hi.getSize();
+      const dpr = hi.getDpr();
       const g = getGeom(width, height);
-      drawStudioBackdropAndEarth(width, height, g);
+      if (width !== lastRenderedW || height !== lastRenderedH) {
+        updateNodePositions(g);
+      }
+      lastRenderedW = width;
+      lastRenderedH = height;
+      lastRenderedDpr = dpr;
+      drawStudioBackdropAndEarth(width, height, dpr, g);
       drawStormClouds(g);
       drawOpticalLinks(g);
-      drawNodes(g);
-      drawFloatingTags();
+      drawNodes(width, g);
+      drawFloatingTags(width);
     }
 
     function loop(now: number): void {
       if (destroyed) return;
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      if (document.hidden) {
+        lastTs = now;
+        rafId = requestAnimationFrame(loop);
+        return;
+      }
+      const rawDtMs = now - lastTs;
+      reportFrameDelta(rawDtMs);
+      const dt = Math.min(0.05, Math.max(0.001, rawDtMs / 1000));
       lastTs = now;
-      stepSimulation(dt);
-      renderFrame();
+
+      const curSize = hi.getSize();
+      const curDpr = hi.getDpr();
+      if (curSize.width !== lastRenderedW || curSize.height !== lastRenderedH || curDpr !== lastRenderedDpr) {
+        needsRender = true;
+      }
+
+      if (!finished && !paused) {
+        stepSimulation(dt);
+        needsRender = true;
+      }
+      if (needsRender) {
+        needsRender = false;
+        renderFrame();
+      }
       rafId = requestAnimationFrame(loop);
     }
 
@@ -2825,6 +2859,9 @@ export const zeroGLabGame: GameModule = {
       destroy(): void {
         destroyed = true;
         cancelAnimationFrame(rafId);
+        const deck = host.hud.getTactileDeck();
+        deck.classList.remove('hud-tactile-deck--relay08');
+        deck.closest('.hud-layer')?.classList.remove('hud-layer--relay08');
         canvas.removeEventListener('pointerdown', onPointerDown);
         canvas.removeEventListener('contextmenu', onContextMenu);
         window.removeEventListener('pointermove', onPointerMove);
@@ -2840,9 +2877,12 @@ export const zeroGLabGame: GameModule = {
       },
       setPaused(p: boolean): void {
         paused = p;
+        lastTs = performance.now();
+        needsRender = true;
       },
       setPhysicsOverlay(enabled: boolean): void {
         physicsOverlay = enabled;
+        needsRender = true;
       },
     };
   },

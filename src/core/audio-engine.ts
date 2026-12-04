@@ -6,6 +6,7 @@ import type { AudioAPI } from './game-interface';
  */
 export class AudioEngine implements AudioAPI {
   private ctx: AudioContext | null = null;
+  private thrusterBuffer: AudioBuffer | null = null;
   private muted = false;
   private lastThrusterAt = 0;
 
@@ -24,6 +25,22 @@ export class AudioEngine implements AudioAPI {
       this.ctx.resume().catch(() => {});
     }
     return this.ctx;
+  }
+
+  private getThrusterBuffer(ctx: AudioContext): AudioBuffer {
+    if (this.thrusterBuffer && this.thrusterBuffer.sampleRate === ctx.sampleRate) {
+      return this.thrusterBuffer;
+    }
+    const dur = 0.09;
+    const sampleRate = ctx.sampleRate;
+    const bufferSize = Math.floor(sampleRate * dur);
+    const buffer = ctx.createBuffer(1, bufferSize, sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.65));
+    }
+    this.thrusterBuffer = buffer;
+    return buffer;
   }
 
   setMuted(muted: boolean): void {
@@ -59,16 +76,8 @@ export class AudioEngine implements AudioAPI {
     if (!ctx) return;
 
     const dur = 0.09;
-    const sampleRate = ctx.sampleRate;
-    const bufferSize = Math.floor(sampleRate * dur);
-    const buffer = ctx.createBuffer(1, bufferSize, sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.65));
-    }
-
     const noise = ctx.createBufferSource();
-    noise.buffer = buffer;
+    noise.buffer = this.getThrusterBuffer(ctx);
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';

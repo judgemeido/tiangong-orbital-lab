@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>天宫·轨道实验室</title>
+    <style>
+      :root { color-scheme: dark; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
+      * { box-sizing: border-box; }
+      body { margin: 0; height: 100vh; display: grid; place-items: center; color: #e9f6ff; background: radial-gradient(ellipse at 50% 0%, #123044, #071019 68%); }
+      main { width: 100%; padding: 42px 48px; }
+      .brand { display: flex; align-items: center; gap: 16px; }
+      .brand img { width: 54px; height: 54px; border-radius: 13px; box-shadow: 0 0 24px #40d2e422; }
+      .eyebrow { color: #70d8e8; font: 11px/1.4 Consolas, monospace; letter-spacing: .25em; }
+      h1 { margin: 14px 0 3px; font-size: 28px; letter-spacing: .08em; font-weight: 600; }
+      .subtitle { color: #89a8b8; font: 12px/1.6 Consolas, monospace; letter-spacing: .16em; }
+      .rule { height: 1px; margin: 30px 0 23px; background: linear-gradient(90deg, #4bc5dc, #4bc5dc55 65%, transparent); }
+      .status { display: flex; justify-content: space-between; gap: 16px; color: #a8c1cc; font-size: 12px; }
+      #percent { color: #82e6f1; font: 12px Consolas, monospace; }
+      .track { height: 5px; margin-top: 12px; overflow: hidden; background: #1a303c; }
+      #bar { height: 100%; width: 8%; background: linear-gradient(90deg, #43bdd1, #9cf5ed); box-shadow: 0 0 14px #58e0ea99; transition: width .28s ease; }
+      .footer { margin-top: 19px; color: #587382; font: 10px Consolas, monospace; letter-spacing: .12em; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="brand">
+        <img src="./app-icon.png" alt="" />
+        <div>
+          <div class="eyebrow">TIANGONG ORBITAL LAB / SYSTEM BOOT</div>
+          <h1>天宫·轨道实验室</h1>
+          <div class="subtitle">空间站任务模拟与交互实验</div>
+        </div>
+      </div>
+      <div class="rule"></div>
+      <div class="status"><span id="message">正在启动应用…</span><span id="percent">8%</span></div>
+      <div class="track"><div id="bar"></div></div>
+      <div class="footer">INITIALIZING FLIGHT SYSTEMS</div>
+    </main>
+    <script>
+      window.electronBridge.onProgress((state) => {
+        document.getElementById('bar').style.width = `${state.progress}%`;
+        document.getElementById('percent').textContent = `${state.progress}%`;
+        document.getElementById('message').textContent = state.message;
+      });
+    </script>
+  </body>
+</html>

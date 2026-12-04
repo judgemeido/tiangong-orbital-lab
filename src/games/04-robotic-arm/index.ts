@@ -4,10 +4,17 @@ import {
   StarfieldRenderer,
   angleDiff,
   clamp,
+  computeSafeViewport,
   dist,
   drawEarthHorizon,
+  drawFuiTag,
   drawSolarPanelRect,
   drawVectorArrow,
+  FONT_MONO_CN,
+  FUI_DASH_ALERT,
+  FUI_DASH_LONG,
+  FUI_DASH_NONE,
+  FUI_DASH_SHORT,
   lerp,
   setupHiDPICanvas,
 } from '../../core/canvas-utils';
@@ -16,7 +23,7 @@ import {
   drawTitaniumModule,
   getMLIPattern,
 } from '../../core/materials';
-import { drawModelSprite } from '../../core/model-sprites';
+import { drawModelSprite, isModelSpriteLoaded } from '../../core/model-sprites';
 import type {
   GameHostAPI,
   GameInstance,
@@ -26,6 +33,11 @@ import type {
   MetricStatus,
   ScienceComparison,
 } from '../../core/game-interface';
+
+const ARM_FOREARM_SAMPLES = [0.38, 0.68];
+const ARM_BOOM_LABELS: [string, string] = ['CSS-ARM-01', 'CSS-ARM-02'];
+const ARM_FONT_LABEL = `700 13.5px ${FONT_MONO_CN}`;
+const ARM_FONT_OBS = `700 13px ${FONT_MONO_CN}`;
 
 // ============================================================================
 // Virtual World Dimensions & Arm Mechanical Parameters
@@ -218,7 +230,7 @@ export const roboticArmMeta: GameMeta = {
     },
   ],
   controlsHint:
-    '鼠标拖拽目标十字 / WASD 移控末端 ｜ Space 抓取/释放载荷 ｜ E/Shift 尺蠖切换基座 ｜ Q 切换肘部姿态',
+    '鼠标拖拽目标十字 / WASD 移控末端 · Space 抓取/释放 · E 尺蠖换基座 · Q 切肘部姿态',
   levels: [
     {
       index: 0,
@@ -251,18 +263,23 @@ export const roboticArmGame: GameModule = {
     let scale = 1;
     let originX = 640;
     let originY = 360;
+    let needsRender = true;
+    let hudSyncAccum = 0;
+
+    // Offscreen static backbone + solar wings + cradles + obstacles cache
+    let staticCache: HTMLCanvasElement | null = null;
+    let staticCacheKey = '';
 
     const recomputeViewport = (w: number, h: number) => {
       viewW = w;
       viewH = h;
-      const compact = h <= 720;
-      const safeTop = compact ? 100 : 122;
-      const safeBottom = Math.max(safeTop + 180, h - (compact ? 94 : 138));
-      const safeW = Math.max(420, w - 96);
-      const safeH = Math.max(180, safeBottom - safeTop);
+      const sv = computeSafeViewport(w, h, { deckRows: 1 });
+      const safeW = Math.max(420, w - (sv.compact ? 52 : 92));
+      const safeH = Math.max(180, sv.height);
       scale = Math.min(safeW / WORLD_W, safeH / WORLD_H);
       originX = w * 0.5;
-      originY = (safeTop + safeBottom) * 0.5;
+      originY = (sv.top + sv.bottom) * 0.5;
+      needsRender = true;
     };
 
     const handle = setupHiDPICanvas(canvasHost, recomputeViewport);
@@ -358,19 +375,30 @@ export const roboticArmGame: GameModule = {
       host.hud.pushToast(text, tone, tag);
     };
 
-    // ---- Tactile Deck Buttons ----
+    // ---- Tactile Deck Buttons (dirty-checked; zero 60Hz DOM churn!) ----
     let btnGrab!: HTMLButtonElement;
     let btnCrawl!: HTMLButtonElement;
     let btnElbow!: HTMLButtonElement;
+    let lastGrabText = '';
+    let lastGrabGold = false;
+    let lastGrabActive = false;
+    let lastCrawlText = '';
+    let lastCrawlGold = false;
+    let lastElbowText = '';
 
-    const getActiveBase = (): AdapterNode =>
-      cfg.adapters.find((a) => a.id === activeBaseId) ?? cfg.adapters[0];
+    const getActiveBase = (): AdapterNode => {
+      for (let i = 0; i < cfg.adapters.length; i++) {
+        if (cfg.adapters[i].id === activeBaseId) return cfg.adapters[i];
+      }
+      return cfg.adapters[0];
+    };
 
     const findLockableAdapter = (): AdapterNode | null => {
       if (carrying) return null;
       let best: AdapterNode | null = null;
       let bestD = 40;
-      for (const a of cfg.adapters) {
+      for (let i = 0; i < cfg.adapters.length; i++) {
+        const a = cfg.adapters[i];
         if (a.id === activeBaseId) continue;
         const d = dist(tipX, tipY, a.x, a.y);
         if (d < bestD) {
@@ -381,33 +409,56 @@ export const roboticArmGame: GameModule = {
       return best;
     };
 
-    const syncDeckButtons = () => {
+    const syncDeckButtons = (force = false) => {
       if (!btnGrab) return;
 
       const dPayload = dist(tipX, tipY, payloadX, payloadY - 12);
       const dSlot = dist(payloadX, payloadY, cfg.targetSlot.x, cfg.targetSlot.y);
 
-      if (carrying) {
-        btnGrab.classList.toggle('is-gold', dSlot < 38);
-        btnGrab.classList.toggle('is-active', true);
-        btnGrab.textContent = dSlot < 38 ? '✓ 对接锁紧槽位 B (Space)' : '◈ 释放载荷 (Space)';
-      } else {
-        btnGrab.classList.toggle('is-gold', dPayload < 42);
-        btnGrab.classList.remove('is-active');
-        btnGrab.textContent = dPayload < 42 ? '◆ 抓取载荷箱 (Space)' : '◇ 抓取 / 释放 (Space)';
+      const nextGrabGold = carrying ? dSlot < 38 : dPayload < 42;
+      const nextGrabActive = carrying;
+      const nextGrabText = carrying
+        ? dSlot < 38
+          ? '✓ 锁紧槽位 B Space'
+          : '◈ 释放载荷 Space'
+        : dPayload < 42
+          ? '◆ 抓取载荷 Space'
+          : '◇ 抓取/释放 Space';
+
+      if (force || nextGrabGold !== lastGrabGold) {
+        btnGrab.classList.toggle('is-gold', nextGrabGold);
+        lastGrabGold = nextGrabGold;
+      }
+      if (force || nextGrabActive !== lastGrabActive) {
+        btnGrab.classList.toggle('is-active', nextGrabActive);
+        lastGrabActive = nextGrabActive;
+      }
+      if (force || nextGrabText !== lastGrabText) {
+        btnGrab.textContent = nextGrabText;
+        lastGrabText = nextGrabText;
       }
 
       const lockAd = findLockableAdapter();
-      btnCrawl.classList.toggle('is-gold', lockAd !== null);
-      btnCrawl.textContent = lockAd
-        ? `⇄ 锚定 ${lockAd.id} 切换基座 (E)`
-        : '⇄ 尺蠖切换基座 (E)';
+      const nextCrawlGold = lockAd !== null;
+      const nextCrawlText = lockAd ? `⇄ 锚定 ${lockAd.id} 换基座 E` : '⇄ 尺蠖换基座 E';
+      if (force || nextCrawlGold !== lastCrawlGold) {
+        btnCrawl.classList.toggle('is-gold', nextCrawlGold);
+        lastCrawlGold = nextCrawlGold;
+      }
+      if (force || nextCrawlText !== lastCrawlText) {
+        btnCrawl.textContent = nextCrawlText;
+        lastCrawlText = nextCrawlText;
+      }
 
-      btnElbow.textContent =
-        elbowSign === -1 ? '⟳ 肘部姿态：右/上拱 (Q)' : '⟳ 肘部姿态：左/上拱 (Q)';
+      const nextElbowText = elbowSign === -1 ? '⟳ 肘部:右拱 Q' : '⟳ 肘部:左拱 Q';
+      if (force || nextElbowText !== lastElbowText) {
+        btnElbow.textContent = nextElbowText;
+        lastElbowText = nextElbowText;
+      }
     };
 
-    // ---- IK Solver ----
+    // ---- Zero-Allocation Analytical 2-Link IK Solver ----
+    const ikScratch: { th1: number; th2: number; usedSign: 1 | -1 } = { th1: 0, th2: 0, usedSign: -1 };
     const solveIK = (
       bx: number,
       by: number,
@@ -423,27 +474,38 @@ export const roboticArmGame: GameModule = {
       const cosBeta = clamp((d * d - L1 * L1 - L2 * L2) / (2 * L1 * L2), -1, 1);
       const beta = Math.acos(cosBeta);
 
-      const calcCandidate = (sign: 1 | -1) => {
-        const th2 = sign * beta;
-        const th1 = baseAng - th2 * 0.5;
-        const ex = bx + L1 * Math.cos(th1);
-        const ey = by + L1 * Math.sin(th1);
-        return { th1, th2, ex, ey, sign };
-      };
+      const prefTh2 = preferredSign * beta;
+      const prefTh1 = baseAng - prefTh2 * 0.5;
+      const prefEy = by + L1 * Math.sin(prefTh1);
 
-      const pref = calcCandidate(preferredSign);
-      const alt = calcCandidate(preferredSign === 1 ? -1 : 1);
+      const altSign: 1 | -1 = preferredSign === 1 ? -1 : 1;
+      const altTh2 = altSign * beta;
+      const altTh1 = baseAng - altTh2 * 0.5;
+      const altEy = by + L1 * Math.sin(altTh1);
 
       const hullLimit = HULL_TOP_Y - 12;
-      if (pref.ey <= hullLimit) {
-        return { th1: pref.th1, th2: pref.th2, usedSign: pref.sign };
+      if (prefEy <= hullLimit) {
+        ikScratch.th1 = prefTh1;
+        ikScratch.th2 = prefTh2;
+        ikScratch.usedSign = preferredSign;
+        return ikScratch;
       }
-      if (alt.ey <= hullLimit) {
-        return { th1: alt.th1, th2: alt.th2, usedSign: alt.sign };
+      if (altEy <= hullLimit) {
+        ikScratch.th1 = altTh1;
+        ikScratch.th2 = altTh2;
+        ikScratch.usedSign = altSign;
+        return ikScratch;
       }
-      // If both somehow low, choose higher elbow
-      const higher = pref.ey < alt.ey ? pref : alt;
-      return { th1: higher.th1, th2: higher.th2, usedSign: higher.sign };
+      if (prefEy < altEy) {
+        ikScratch.th1 = prefTh1;
+        ikScratch.th2 = prefTh2;
+        ikScratch.usedSign = preferredSign;
+      } else {
+        ikScratch.th1 = altTh1;
+        ikScratch.th2 = altTh2;
+        ikScratch.usedSign = altSign;
+      }
+      return ikScratch;
     };
 
     const updateForwardKinematics = () => {
@@ -678,7 +740,7 @@ export const roboticArmGame: GameModule = {
       btnElbow.addEventListener('click', () => toggleElbowPose());
 
       deck.append(btnGrab, btnCrawl, btnElbow);
-      syncDeckButtons();
+      syncDeckButtons(true);
     };
 
     const loadLevel = (idx: number) => {
@@ -969,7 +1031,7 @@ export const roboticArmGame: GameModule = {
 
     const onPointerDown = (e: PointerEvent) => {
       if (destroyed || paused || finished || e.button !== 0) return;
-      const rect = canvas.getBoundingClientRect();
+      const rect = handle.getRect();
       const wp = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
       dragging = true;
       canvas.setPointerCapture?.(e.pointerId);
@@ -979,7 +1041,7 @@ export const roboticArmGame: GameModule = {
 
     const onPointerMove = (e: PointerEvent) => {
       if (destroyed || paused || finished || !dragging) return;
-      const rect = canvas.getBoundingClientRect();
+      const rect = handle.getRect();
       const wp = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
       clampTargetToWorkspace(wp.x, wp.y);
     };
@@ -1164,7 +1226,8 @@ export const roboticArmGame: GameModule = {
         }
         // Sample forearm boom L2 (midpoint & 70%)
         let forearmHit = false;
-        for (const f of [0.38, 0.68]) {
+        for (let s = 0; s < ARM_FOREARM_SAMPLES.length; s++) {
+          const f = ARM_FOREARM_SAMPLES[s];
           const sx = lerp(elbowX, visTipX, f);
           const sy = lerp(elbowY, visTipY, f);
           if (pointToSegmentDist(sx, sy, obs.x, obs.baseY, obs.x, obs.topY) < obs.radius + 5) {
@@ -1179,45 +1242,49 @@ export const roboticArmGame: GameModule = {
 
       particles.update(dt);
 
-      // 7. HUD Telemetry Updates (Event-Driven)
-      const stressStatus: MetricStatus =
-        stress < 45 ? 'nominal' : stress < 78 ? 'caution' : 'critical';
-      host.hud.updateMetric('stress', {
-        value: `${Math.round(stress)}% (峰 ${Math.round(peakStress)}%)`,
-        ratio: clamp(stress / 100, 0, 1),
-        status: stressStatus,
-      });
+      // 7. Throttled HUD Telemetry Updates (~10Hz)
+      hudSyncAccum += dt;
+      if (hudSyncAccum >= 0.09) {
+        hudSyncAccum = 0;
+        const stressStatus: MetricStatus =
+          stress < 45 ? 'nominal' : stress < 78 ? 'caution' : 'critical';
+        host.hud.updateMetric('stress', {
+          value: `${Math.round(stress)}% (峰${Math.round(peakStress)}%)`,
+          ratio: clamp(stress / 100, 0, 1),
+          status: stressStatus,
+        });
 
-      const speedMps = tipSpeed / PX_PER_METER * 0.04; // Scaled to real 0.00..0.25 m/s range
-      const speedStatus: MetricStatus =
-        speedMps <= 0.15 ? 'nominal' : speedMps <= 0.22 ? 'caution' : 'critical';
-      host.hud.updateMetric('speed', {
-        value: `${speedMps.toFixed(2)} m/s`,
-        ratio: clamp(speedMps / 0.26, 0, 1),
-        status: speedStatus,
-      });
+        const speedMps = (tipSpeed / PX_PER_METER) * 0.04;
+        const speedStatus: MetricStatus =
+          speedMps <= 0.15 ? 'nominal' : speedMps <= 0.22 ? 'caution' : 'critical';
+        host.hud.updateMetric('speed', {
+          value: `${speedMps.toFixed(2)} m/s`,
+          ratio: clamp(speedMps / 0.26, 0, 1),
+          status: speedStatus,
+        });
 
-      host.hud.updateMetric('base', {
-        value: `${activeBaseId} · 余度 ${Math.max(0, 3 - collisions)}/3`,
-        status: collisions === 0 ? 'nominal' : collisions === 1 ? 'caution' : 'critical',
-      });
+        host.hud.updateMetric('base', {
+          value: `${activeBaseId} · 余度${Math.max(0, 3 - collisions)}/3`,
+          status: collisions === 0 ? 'nominal' : collisions === 1 ? 'caution' : 'critical',
+        });
 
-      const dToSlot = dist(payloadX, payloadY, cfg.targetSlot.x, cfg.targetSlot.y);
-      const totalSpan = Math.max(1, dist(cfg.payloadStart.x, cfg.payloadStart.y, cfg.targetSlot.x, cfg.targetSlot.y));
-      const transferRatio = carrying ? clamp(1 - dToSlot / totalSpan, 0.15, 0.96) : 0;
-      host.hud.updateMetric('payload', {
-        value: carrying
-          ? dToSlot < 38
-            ? '进入槽位 B · 按Space锁紧'
-            : '载荷稳态转运中'
-          : cfg.requireInchworm && activeBaseId === 'A1'
-            ? '需先爬行至 A2'
-            : '空载就绪',
-        ratio: cfg.requireInchworm && activeBaseId !== 'A1' && !carrying ? 0.35 : transferRatio,
-        status: carrying && dToSlot < 38 ? 'nominal' : 'info',
-      });
+        const dToSlot = dist(payloadX, payloadY, cfg.targetSlot.x, cfg.targetSlot.y);
+        const totalSpan = Math.max(1, dist(cfg.payloadStart.x, cfg.payloadStart.y, cfg.targetSlot.x, cfg.targetSlot.y));
+        const transferRatio = carrying ? clamp(1 - dToSlot / totalSpan, 0.15, 0.96) : 0;
+        host.hud.updateMetric('payload', {
+          value: carrying
+            ? dToSlot < 38
+              ? '已入槽B · 按Space'
+              : '载荷稳态转运'
+            : cfg.requireInchworm && activeBaseId === 'A1'
+              ? '先爬行至 A2'
+              : '空载就绪',
+          ratio: cfg.requireInchworm && activeBaseId !== 'A1' && !carrying ? 0.35 : transferRatio,
+          status: carrying && dToSlot < 38 ? 'nominal' : 'info',
+        });
 
-      syncDeckButtons();
+        syncDeckButtons();
+      }
     };
 
     // ---- Rendering ----
@@ -1227,49 +1294,142 @@ export const roboticArmGame: GameModule = {
       return '#ef4444';
     };
 
-    const drawStationBackbone = () => {
-      ctx.save();
-      const mli = getMLIPattern(ctx);
+    // Pre-bake static solar wings + station backbone + pickup cradle + static obstacles ONCE per level/resize
+    const ensureStaticArmCache = (): HTMLCanvasElement => {
+      const dpr = handle.getDpr();
+      const spritesReady =
+        (isModelSpriteLoaded('eva-station-hull') ? 4 : 0) +
+        (isModelSpriteLoaded('solar-wing') ? 2 : 0) +
+        (isModelSpriteLoaded('mli-gold-real') ? 1 : 0);
+      const key = `${viewW}x${viewH}_${dpr}_${levelIndex}_${spritesReady}`;
+      if (staticCache && staticCacheKey === key) return staticCache;
 
-      // Background recessed Solar Wings & mast struts anchored cleanly into station hull
-      ctx.globalAlpha = 0.44;
-      drawTitaniumModule(ctx, -366, 56, 8, HULL_TOP_Y - 52, { vertical: true, radius: 2, rivets: false });
-      drawTitaniumModule(ctx, 367, 56, 8, HULL_TOP_Y - 52, { vertical: true, radius: 2, rivets: false });
-      drawSolarPanelRect(ctx, -395, -148, 66, 210, 0.88);
-      drawSolarPanelRect(ctx, 338, -148, 66, 210, 0.8);
-      ctx.globalAlpha = 1;
+      const c = staticCache ?? document.createElement('canvas');
+      c.width = Math.ceil(viewW * dpr);
+      c.height = Math.ceil(viewH * dpr);
+      const g = c.getContext('2d')!;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, viewW, viewH);
 
-      // 3D Studio-Rendered Station Backbone Hull Segments (4 x 224x80 matching 960:342 ratio)
+      g.save();
+      g.translate(originX, originY);
+      g.scale(scale, scale);
+
+      // Background recessed Solar Wings & mast struts
+      g.globalAlpha = 0.44;
+      drawTitaniumModule(g, -366, 56, 8, HULL_TOP_Y - 52, { vertical: true, radius: 2, rivets: false });
+      drawTitaniumModule(g, 367, 56, 8, HULL_TOP_Y - 52, { vertical: true, radius: 2, rivets: false });
+      drawSolarPanelRect(g, -395, -148, 66, 210, 0.88);
+      drawSolarPanelRect(g, 338, -148, 66, 210, 0.8);
+      g.globalAlpha = 1;
+
+      // 3D Station Backbone Hull Segments
       let allHullLoaded = true;
       for (let i = 0; i < 4; i++) {
-        const ok = drawModelSprite(ctx, 'eva-station-hull', -448 + i * 224, HULL_TOP_Y - 8, 224, 80, {
+        const ok = drawModelSprite(g, 'eva-station-hull', -448 + i * 224, HULL_TOP_Y - 8, 224, 80, {
           flipX: i % 2 === 1,
         });
         if (!ok) allHullLoaded = false;
       }
 
       if (allHullLoaded) {
-        for (const seamX of [-224, 224]) {
-          drawTitaniumModule(ctx, seamX - 10, HULL_TOP_Y + 4, 20, 56, {
-            radius: 4,
-            mliBands: [0.3],
-            rivets: false,
-            rimGlow: 'rgba(186, 230, 253, 0.72)',
-          });
-        }
-      }
-
-      if (!allHullLoaded) {
-        drawTitaniumModule(ctx, -448, HULL_TOP_Y, 896, 62, {
+        drawTitaniumModule(g, -234, HULL_TOP_Y + 4, 20, 56, {
+          radius: 4,
+          mliBands: [0.3],
+          rivets: false,
+          rimGlow: 'rgba(186, 230, 253, 0.72)',
+        });
+        drawTitaniumModule(g, 214, HULL_TOP_Y + 4, 20, 56, {
+          radius: 4,
+          mliBands: [0.3],
+          rivets: false,
+          rimGlow: 'rgba(186, 230, 253, 0.72)',
+        });
+      } else {
+        drawTitaniumModule(g, -448, HULL_TOP_Y, 896, 62, {
           radius: 10,
           mliBands: [0.06, 0.31, 0.64, 0.87],
           rivets: true,
           rimGlow: 'rgba(226, 242, 255, 0.82)',
         });
       }
-      void mli;
 
-      // PDGF Target Adapters (A1, A2, A3)
+      // Payload Pickup Carrier Cradle A
+      drawTitaniumModule(g, cfg.payloadStart.x - 24, HULL_TOP_Y - 12, 48, 12, {
+        radius: 3,
+        rivets: false,
+        rimGlow: 'rgba(148, 185, 225, 0.65)',
+      });
+
+      // Static Obstacles baked cleanly into offscreen cache
+      const mli = cfg.obstacles.length > 0 ? getMLIPattern(g) : null;
+      for (const obs of cfg.obstacles) {
+        if (obs.kind === 'dish') {
+          drawTitaniumModule(g, obs.x - 3, obs.topY + 8, 6, obs.baseY - (obs.topY + 8), {
+            vertical: true,
+            radius: 2,
+            rivets: false,
+          });
+          g.fillStyle = '#cbd5e1';
+          g.strokeStyle = '#64748b';
+          g.lineWidth = 1.8;
+          g.beginPath();
+          g.arc(obs.x, obs.topY + 6, 18, Math.PI * 0.95, Math.PI * 2.05);
+          g.closePath();
+          g.fill();
+          g.stroke();
+
+          g.strokeStyle = '#f59e0b';
+          g.lineWidth = 2.2;
+          g.beginPath();
+          g.moveTo(obs.x, obs.topY + 6);
+          g.lineTo(obs.x, obs.topY - 12);
+          g.stroke();
+          g.fillStyle = '#fef08a';
+          g.beginPath();
+          g.arc(obs.x, obs.topY - 12, 3.2, 0, Math.PI * 2);
+          g.fill();
+        } else if (obs.kind === 'radiator') {
+          drawTitaniumModule(g, obs.x - 13, obs.topY - 8, 26, obs.baseY - obs.topY + 8, {
+            vertical: true,
+            radius: 3,
+            rivets: false,
+            rimGlow: 'rgba(186, 230, 253, 0.72)',
+          });
+          g.strokeStyle = '#38bdf8';
+          g.lineWidth = 1.25;
+          g.beginPath();
+          for (let ry = obs.topY; ry < obs.baseY - 4; ry += 10) {
+            g.moveTo(obs.x - 10, ry);
+            g.lineTo(obs.x + 10, ry);
+          }
+          g.stroke();
+        } else {
+          drawTitaniumModule(g, obs.x - 2.5, obs.topY, 5, obs.baseY - obs.topY, {
+            vertical: true,
+            radius: 2,
+            rivets: false,
+          });
+          g.fillStyle = mli ?? '#d97706';
+          g.strokeStyle = '#fde68a';
+          g.lineWidth = 1.5;
+          g.fillRect(obs.x - 11, obs.topY - 10, 22, 16);
+          g.strokeRect(obs.x - 11, obs.topY - 10, 22, 16);
+          g.fillStyle = 'rgba(56, 189, 248, 0.56)';
+          g.fillRect(obs.x - 6, obs.topY - 7, 12, 10);
+        }
+
+        drawFuiTag(g, obs.x, obs.topY - 26, obs.label, '#fca5a5', 'center', ARM_FONT_OBS, 0.88, '#ef4444');
+      }
+
+      g.restore();
+      staticCache = c;
+      staticCacheKey = key;
+      return c;
+    };
+
+    const drawAdaptersAndTargetSlot = () => {
+      ctx.save();
       const lockCand = findLockableAdapter();
       for (const ad of cfg.adapters) {
         const isBase = ad.id === activeBaseId;
@@ -1285,25 +1445,19 @@ export const roboticArmGame: GameModule = {
           ctx.stroke();
         }
 
-        // Machined Metallic Adapter Socket Pedestal
         drawTitaniumModule(ctx, ad.x - 19, ad.y - 9, 38, 15, {
           radius: 4,
           rivets: false,
           rimGlow: isBase ? '#22c55e' : isCand ? '#4ade80' : '#a78bfa',
         });
         ctx.fillStyle = '#0f172a';
-        ctx.beginPath();
-        ctx.roundRect(ad.x - 13, ad.y - 6, 26, 9, 2.5);
-        ctx.fill();
+        ctx.fillRect(ad.x - 13, ad.y - 6, 26, 9);
 
-        // Center PDGF grapple pin
         ctx.fillStyle = isBase ? '#4ade80' : isCand ? '#86efac' : '#f8fafc';
         ctx.beginPath();
         ctx.arc(ad.x, ad.y - 2, 3.8, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
-        ctx.textAlign = 'center';
         const sub = isBase
           ? `${ad.id} [锚定基座]`
           : isCand
@@ -1311,23 +1465,11 @@ export const roboticArmGame: GameModule = {
             : isStep1Hint
               ? `① 爬行目标 ${ad.id}`
               : ad.id;
-        const tw = ctx.measureText(sub).width + 16;
-        ctx.fillStyle = 'rgba(7, 15, 29, 0.88)';
-        ctx.beginPath();
-        ctx.roundRect(ad.x - tw * 0.5, ad.y + 11, tw, 22, 4);
-        ctx.fill();
-        ctx.fillStyle = isBase ? '#86efac' : isCand ? '#4ade80' : '#ddd6fe';
-        ctx.fillText(sub, ad.x, ad.y + 26.5);
+        const subCol = isBase ? '#86efac' : isCand ? '#4ade80' : '#ddd6fe';
+        drawFuiTag(ctx, ad.x, ad.y + 22, sub, subCol, 'center', ARM_FONT_LABEL, 0.90, subCol);
       }
 
-      // Payload Pickup Carrier Cradle A (machined titanium stanchion)
-      drawTitaniumModule(ctx, cfg.payloadStart.x - 24, HULL_TOP_Y - 12, 48, 12, {
-        radius: 3,
-        rivets: false,
-        rimGlow: 'rgba(148, 185, 225, 0.65)',
-      });
-
-      // Target Slot B Illuminated Receiving Cradle (flat translucent bay, no gradient/lighter)
+      // Target Slot B Illuminated Receiving Cradle
       const sx = cfg.targetSlot.x;
       const sy = cfg.targetSlot.y;
       const slotNear = carrying && dist(payloadX, payloadY, sx, sy) <= 38;
@@ -1336,7 +1478,6 @@ export const roboticArmGame: GameModule = {
       ctx.fillStyle = slotNear ? 'rgba(34, 197, 94, 0.14)' : 'rgba(56, 189, 248, 0.08)';
       ctx.fillRect(sx - 22, sy - 26, 44, HULL_TOP_Y - (sy - 26));
 
-      // Machined cradle pedestal & supports
       drawTitaniumModule(ctx, sx - 26, HULL_TOP_Y - 8, 52, 8, {
         radius: 2,
         rivets: false,
@@ -1351,109 +1492,36 @@ export const roboticArmGame: GameModule = {
       ctx.lineTo(sx + 24, sy - 6);
       ctx.stroke();
 
-      // Corner alignment dots on cradle stanchions
       ctx.fillStyle = slotNear ? '#4ade80' : '#e0f2fe';
       ctx.beginPath();
       ctx.arc(sx - 24, sy - 6, 2.5, 0, Math.PI * 2);
       ctx.arc(sx + 24, sy - 6, 2.5, 0, Math.PI * 2);
       ctx.fill();
 
-      // Glowing Holographic Target Box Outline
       ctx.fillStyle = slotNear
         ? 'rgba(34, 197, 94, 0.26)'
-        : `rgba(56, 189, 248, ${0.09 + sp * 0.08})`;
+        : `rgba(56, 189, 248, ${(0.09 + sp * 0.08).toFixed(2)})`;
       ctx.strokeStyle = slotNear ? '#4ade80' : '#38bdf8';
       ctx.lineWidth = slotNear ? 2.4 : 1.6;
-      ctx.setLineDash(slotNear ? [] : [5, 4]);
-      ctx.beginPath();
-      ctx.roundRect(sx - 20, sy - 16, 40, 32, 4);
-      ctx.fill();
-      ctx.stroke();
-      ctx.setLineDash([]);
+      ctx.setLineDash(slotNear ? FUI_DASH_NONE : FUI_DASH_ALERT);
+      ctx.fillRect(sx - 20, sy - 16, 40, 32);
+      ctx.strokeRect(sx - 20, sy - 16, 40, 32);
+      ctx.setLineDash(FUI_DASH_NONE);
 
-      ctx.font = '700 14px "JetBrains Mono", "Noto Sans SC", monospace';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = slotNear ? '#86efac' : '#7dd3fc';
-      ctx.fillText(slotNear ? '✓ 按 Space 锁紧对接' : cfg.targetSlot.label, sx, sy - 27);
+      // Offset slightly right in L3 so prompt never collides with obstacle "星敏感器支架"
+      const slotLabelX = levelIndex === 2 ? sx + 18 : sx;
+      drawFuiTag(
+        ctx,
+        slotLabelX,
+        sy - 29,
+        slotNear ? '✓ 按 Space 锁紧对接' : cfg.targetSlot.label,
+        slotNear ? '#86efac' : '#7dd3fc',
+        'center',
+        ARM_FONT_LABEL,
+        0.88,
+        slotNear ? '#4ade80' : '#38bdf8'
+      );
 
-      ctx.restore();
-    };
-
-    const drawObstacles = () => {
-      ctx.save();
-      const mli = getMLIPattern(ctx);
-      for (const obs of cfg.obstacles) {
-        if (obs.kind === 'dish') {
-          // Machined titanium mast pylon
-          drawTitaniumModule(ctx, obs.x - 3, obs.topY + 8, 6, obs.baseY - (obs.topY + 8), {
-            vertical: true,
-            radius: 2,
-            rivets: false,
-          });
-
-          // Parabolic S-band communication dish (flat metallic steel)
-          ctx.fillStyle = '#cbd5e1';
-          ctx.strokeStyle = '#64748b';
-          ctx.lineWidth = 1.8;
-          ctx.beginPath();
-          ctx.arc(obs.x, obs.topY + 6, 18, Math.PI * 0.95, Math.PI * 2.05);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-
-          // Gold feed horn + active RF telemetry glint
-          ctx.strokeStyle = '#f59e0b';
-          ctx.lineWidth = 2.2;
-          ctx.beginPath();
-          ctx.moveTo(obs.x, obs.topY + 6);
-          ctx.lineTo(obs.x, obs.topY - 12);
-          ctx.stroke();
-          ctx.fillStyle = '#fef08a';
-          ctx.beginPath();
-          ctx.arc(obs.x, obs.topY - 12, 3.2, 0, Math.PI * 2);
-          ctx.fill();
-        } else if (obs.kind === 'radiator') {
-          // Protruding metallic white thermal radiator louvered panel
-          drawTitaniumModule(ctx, obs.x - 13, obs.topY - 8, 26, obs.baseY - obs.topY + 8, {
-            vertical: true,
-            radius: 3,
-            rivets: false,
-            rimGlow: 'rgba(186, 230, 253, 0.72)',
-          });
-
-          ctx.strokeStyle = '#38bdf8';
-          ctx.lineWidth = 1.25;
-          for (let ry = obs.topY; ry < obs.baseY - 4; ry += 10) {
-            ctx.beginPath();
-            ctx.moveTo(obs.x - 10, ry);
-            ctx.lineTo(obs.x + 10, ry);
-            ctx.stroke();
-          }
-        } else {
-          // Star tracker mast with gold MLI shroud & optical baffle lens
-          drawTitaniumModule(ctx, obs.x - 2.5, obs.topY, 5, obs.baseY - obs.topY, {
-            vertical: true,
-            radius: 2,
-            rivets: false,
-          });
-          ctx.fillStyle = mli ?? '#d97706';
-          ctx.strokeStyle = '#fde68a';
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.roundRect(obs.x - 11, obs.topY - 10, 22, 16, 3);
-          ctx.fill();
-          ctx.stroke();
-          ctx.fillStyle = 'rgba(56, 189, 248, 0.56)';
-          ctx.beginPath();
-          ctx.roundRect(obs.x - 6, obs.topY - 7, 12, 10, 2.5);
-          ctx.fill();
-        }
-
-        ctx.font = '700 13px "JetBrains Mono", "Noto Sans SC", monospace';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = '#fca5a5';
-        ctx.fillText(obs.label, obs.x, obs.topY - 25);
-      }
       ctx.restore();
     };
 
@@ -1472,16 +1540,18 @@ export const roboticArmGame: GameModule = {
       });
 
       if (!carrying && !payloadDocked) {
-        ctx.save();
-        ctx.font = '700 13.5px "JetBrains Mono", "Noto Sans SC", monospace';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = dTip <= 44 ? '#4ade80' : '#fde68a';
-        ctx.fillText(
-          dTip <= 44 ? '[按 Space] 抓取载荷' : '科学实验载荷 (4.2t)',
+        const labelCol = dTip <= 44 ? '#4ade80' : '#fde68a';
+        drawFuiTag(
+          ctx,
           payloadX,
-          payloadY - 33
+          Math.max(-150, payloadY - 34),
+          dTip <= 44 ? '[按 Space] 抓取载荷' : '科学实验载荷 (4.2t)',
+          labelCol,
+          'center',
+          ARM_FONT_LABEL,
+          0.88,
+          labelCol
         );
-        ctx.restore();
       }
     };
 
@@ -1510,10 +1580,9 @@ export const roboticArmGame: GameModule = {
         stress,
         carrying,
         showLaserCone: true,
-        boomLabels: ['CSS-ARM-01', 'CSS-ARM-02'],
+        boomLabels: ARM_BOOM_LABELS,
       });
 
-      // Target Reticle Crosshair controlled by user with subtle optical glow
       const pulse = 0.5 + 0.5 * Math.sin(simTime * 5);
       const outOfReach = dist(base.x, base.y, targetX, targetY) > R_MAX + 2;
       const retColor = outOfReach ? '#f59e0b' : '#a78bfa';
@@ -1535,16 +1604,15 @@ export const roboticArmGame: GameModule = {
       ctx.lineTo(targetX, targetY + 19);
       ctx.stroke();
 
-      // Guide tether line from tip to target reticle when tracking
       if (dist(visTipX, visTipY, targetX, targetY) > 16) {
         ctx.strokeStyle = 'rgba(167, 139, 250, 0.38)';
         ctx.lineWidth = 1.3;
-        ctx.setLineDash([4, 4]);
+        ctx.setLineDash(FUI_DASH_SHORT);
         ctx.beginPath();
         ctx.moveTo(visTipX, visTipY);
         ctx.lineTo(targetX, targetY);
         ctx.stroke();
-        ctx.setLineDash([]);
+        ctx.setLineDash(FUI_DASH_NONE);
       }
 
       ctx.restore();
@@ -1558,10 +1626,9 @@ export const roboticArmGame: GameModule = {
 
       ctx.save();
 
-      // 1. Workspace Reachability Circle (Outer R_MAX & Inner R_MIN)
       ctx.strokeStyle = 'rgba(167, 139, 250, 0.42)';
       ctx.lineWidth = 1.5;
-      ctx.setLineDash([7, 6]);
+      ctx.setLineDash(FUI_DASH_LONG);
       ctx.beginPath();
       ctx.arc(base.x, base.y, R_MAX, Math.PI * 0.96, Math.PI * 2.04);
       ctx.stroke();
@@ -1571,18 +1638,22 @@ export const roboticArmGame: GameModule = {
       ctx.beginPath();
       ctx.arc(base.x, base.y, R_MIN, Math.PI, Math.PI * 2);
       ctx.stroke();
-      ctx.setLineDash([]);
+      ctx.setLineDash(FUI_DASH_NONE);
 
-      ctx.font = '700 14px "JetBrains Mono", "Noto Sans SC", monospace';
-      ctx.fillStyle = '#c4b5fd';
-      ctx.textAlign = 'center';
-      ctx.fillText(
+      // Keep workspace envelope label centered inside clear top gap (never buried under Top-Left/Top-Right HUD!)
+      drawFuiTag(
+        ctx,
+        clamp(base.x, -110, 110),
+        -170,
         `工作包络 R = 10.2m (基座 ${activeBaseId})`,
-        clamp(base.x, -260, 260),
-        Math.max(-156, base.y - R_MAX + 20)
+        '#c4b5fd',
+        'center',
+        ARM_FONT_LABEL,
+        0.88,
+        '#a78bfa'
       );
 
-      // 2. Joint Angle Arcs & Live Readouts (θ1, θ2)
+      // 2. Joint Angle Arcs & Crisp Backing Readouts (θ1, θ2)
       const deg1 = Math.round((-theta1 * 180) / Math.PI);
       const deg2 = Math.round((theta2 * 180) / Math.PI);
 
@@ -1591,9 +1662,7 @@ export const roboticArmGame: GameModule = {
       ctx.beginPath();
       ctx.arc(base.x, base.y, 28, Math.min(0, theta1), Math.max(0, theta1));
       ctx.stroke();
-      ctx.fillStyle = '#7dd3fc';
-      ctx.textAlign = 'left';
-      ctx.fillText(`θ₁=${deg1}°`, base.x + 28, base.y - 16);
+      drawFuiTag(ctx, base.x + 28, base.y - 20, `θ₁=${deg1}°`, '#7dd3fc', 'left', ARM_FONT_LABEL, 0.86);
 
       ctx.strokeStyle = '#fbbf24';
       ctx.beginPath();
@@ -1605,8 +1674,7 @@ export const roboticArmGame: GameModule = {
         Math.max(theta1, theta1 + theta2)
       );
       ctx.stroke();
-      ctx.fillStyle = '#fde68a';
-      ctx.fillText(`θ₂=${deg2}°`, elbowX + 18, elbowY - 12);
+      drawFuiTag(ctx, elbowX + 18, elbowY - 14, `θ₂=${deg2}°`, '#fde68a', 'left', ARM_FONT_LABEL, 0.86);
 
       // 3. Real-Time Inertia Swing / Flex Force Vector at Payload COM
       const flexMag = Math.hypot(flexX, flexY);
@@ -1626,21 +1694,20 @@ export const roboticArmGame: GameModule = {
         );
       }
 
-      // 4. Obstacle Safety Envelopes
-      for (const obs of cfg.obstacles) {
+      // 4. Obstacle Safety Envelopes (batched dash reset)
+      if (cfg.obstacles.length > 0) {
         ctx.strokeStyle = 'rgba(239, 68, 68, 0.65)';
         ctx.lineWidth = 1.5;
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        ctx.roundRect(
-          obs.x - obs.radius - 8,
-          obs.topY - obs.radius - 4,
-          (obs.radius + 8) * 2,
-          obs.baseY - obs.topY + obs.radius + 8,
-          obs.radius + 6
-        );
-        ctx.stroke();
-        ctx.setLineDash([]);
+        ctx.setLineDash(FUI_DASH_SHORT);
+        for (const obs of cfg.obstacles) {
+          ctx.strokeRect(
+            obs.x - obs.radius - 8,
+            obs.topY - obs.radius - 4,
+            (obs.radius + 8) * 2,
+            obs.baseY - obs.topY + obs.radius + 8
+          );
+        }
+        ctx.setLineDash(FUI_DASH_NONE);
       }
 
       ctx.restore();
@@ -1657,12 +1724,15 @@ export const roboticArmGame: GameModule = {
         });
       }
 
+      // 1 single blit for static solar wings + backbone hull + pickup cradle + all static obstacles!
+      const cachedStatic = ensureStaticArmCache();
+      ctx.drawImage(cachedStatic, 0, 0, viewW, viewH);
+
       ctx.save();
       ctx.translate(originX, originY);
       ctx.scale(scale, scale);
 
-      drawStationBackbone();
-      drawObstacles();
+      drawAdaptersAndTargetSlot();
       drawPayload();
       drawRoboticArm();
       particles.draw(ctx);
@@ -1671,21 +1741,33 @@ export const roboticArmGame: GameModule = {
       ctx.restore();
     };
 
-    // ---- Main Loop ----
+    // ---- Main Loop (zero idle GPU burn when paused/finished/hidden) ----
     let rafId = 0;
     let lastTs = performance.now();
 
     const frame = (ts: number) => {
       if (destroyed) return;
+      rafId = requestAnimationFrame(frame);
+      if (document.hidden) {
+        lastTs = ts;
+        return;
+      }
       const dt = clamp((ts - lastTs) / 1000, 0, 0.05);
       lastTs = ts;
 
-      step(dt);
-      render();
-      rafId = requestAnimationFrame(frame);
+      if (!paused && !finished) {
+        step(dt);
+        render();
+        needsRender = false;
+      } else if (needsRender) {
+        render();
+        needsRender = false;
+      }
     };
 
     loadLevel(levelIndex);
+    hudSyncAccum = 1;
+    needsRender = true;
     rafId = requestAnimationFrame(frame);
 
     return {
@@ -1702,13 +1784,18 @@ export const roboticArmGame: GameModule = {
         handle.destroy();
       },
       setLevel(idx: number) {
+        hudSyncAccum = 1;
+        needsRender = true;
         loadLevel(idx);
       },
       restart() {
+        hudSyncAccum = 1;
+        needsRender = true;
         loadLevel(levelIndex);
       },
       setPaused(p: boolean) {
         paused = p;
+        needsRender = true;
         if (p) {
           keys.clear();
           dragging = false;
@@ -1716,6 +1803,7 @@ export const roboticArmGame: GameModule = {
       },
       setPhysicsOverlay(enabled: boolean) {
         physicsOverlay = enabled;
+        needsRender = true;
       },
     };
   },

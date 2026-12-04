@@ -1,6 +1,7 @@
 import { drawFeitianAstronaut3D, drawRoboticArm3D } from '../core/aerospace-models';
 import {
   drawEarthHorizon,
+  FUI_DASH_NONE,
   setupHiDPICanvas,
   StarfieldRenderer,
 } from '../core/canvas-utils';
@@ -10,6 +11,9 @@ import type { AudioAPI, GameId, GameMeta } from '../core/game-interface';
 import type { SaveStore } from '../core/save-store';
 import { attachArwesFrame } from './arwes-frames';
 import { GAME_ICONS, UI_ICONS } from './icons';
+
+const HUB_DASH_TETHER = [4, 2.5];
+const HUB_DASH_RETICLE = [8, 5];
 
 interface StationCallout {
   mx: number;
@@ -61,6 +65,7 @@ export class StationHub {
   private deckObserver?: ResizeObserver;
   private unsubscribeSave: () => void;
   private frameCleanups: (() => void)[] = [];
+  private cachedTransform = { cx: 640, cy: 360, scale: 1, topReserve: 100, deckReserve: 220 };
 
   constructor(
     metas: GameMeta[],
@@ -223,7 +228,9 @@ export class StationHub {
   private positionPins(): void {
     if (!this.canvasHandle) return;
     const { width, height } = this.canvasHandle.getSize();
-    const { cx, cy, scale, topReserve, deckReserve } = this.getStationTransform(width, height);
+    const tform = this.getStationTransform(width, height);
+    this.cachedTransform = tform;
+    const { cx, cy, scale, topReserve, deckReserve } = tform;
     const padX = Math.min(84, width * 0.14);
     const minY = topReserve + 22;
     const maxY = Math.max(minY + 40, height - deckReserve - 24);
@@ -261,6 +268,8 @@ export class StationHub {
 
   private startLoop(): void {
     const renderFrame = (now: number) => {
+      this.rafId = requestAnimationFrame(renderFrame);
+      if (document.hidden) return;
       const t = now * 0.001;
       const { width, height } = this.canvasHandle.getSize();
       const ctx = this.canvasHandle.ctx;
@@ -276,11 +285,11 @@ export class StationHub {
         });
       }
 
-      // 2. Crisp Orbital Telemetry Crosshair Rings (no gradients / no lens flare)
+      // 2. Crisp Orbital Telemetry Crosshair Rings (uses cached transform; zero DOM reflows)
       ctx.save();
       ctx.strokeStyle = 'rgba(0, 216, 255, 0.055)';
       ctx.lineWidth = 1;
-      const { cx, cy, scale } = this.getStationTransform(width, height);
+      const { cx, cy, scale } = this.cachedTransform;
       const bobY = Math.sin(t * 0.85) * 3.0;
 
       ctx.beginPath();
@@ -294,8 +303,6 @@ export class StationHub {
 
       // 5. Holographic Cyan Leader Lines connecting Perimeter Pins to 3D Station Modules
       this.drawCalloutLeaders(ctx, cx, cy, scale, bobY, t);
-
-      this.rafId = requestAnimationFrame(renderFrame);
     };
     this.rafId = requestAnimationFrame(renderFrame);
   }
@@ -365,12 +372,12 @@ export class StationHub {
     const evaY = -50 + Math.sin(t * 1.3) * 5;
     ctx.strokeStyle = '#f5a623';
     ctx.lineWidth = 1.4;
-    ctx.setLineDash([4, 2.5]);
+    ctx.setLineDash(HUB_DASH_TETHER);
     ctx.beginPath();
     ctx.moveTo(-138, -20);
     ctx.quadraticCurveTo(-162, -26, evaX, evaY + 6);
     ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.setLineDash(FUI_DASH_NONE);
 
     drawFeitianAstronaut3D(ctx, {
       x: evaX,
@@ -452,11 +459,11 @@ export class StationHub {
         ctx.save();
         ctx.strokeStyle = meta.accent;
         ctx.lineWidth = 1.8;
-        ctx.setLineDash([8, 5]);
+        ctx.setLineDash(HUB_DASH_RETICLE);
         ctx.beginPath();
         ctx.arc(mx, my, r, t * 0.85, t * 0.85 + Math.PI * 2);
         ctx.stroke();
-        ctx.setLineDash([]);
+        ctx.setLineDash(FUI_DASH_NONE);
         ctx.restore();
       }
     }

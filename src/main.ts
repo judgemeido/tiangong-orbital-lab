@@ -15,6 +15,12 @@ import { QuickDock } from './ui/quick-dock';
 import { ScreenStack } from './ui/screen-stack';
 import { StationHub } from './ui/station-hub';
 
+declare global {
+  interface Window {
+    electronBridge?: { ready: () => void };
+  }
+}
+
 class OrbitalLabApp {
   private root: HTMLElement;
   private stage: HTMLElement;
@@ -305,4 +311,5 @@ class OrbitalLabApp {
 const appRoot = document.getElementById('app');
 if (appRoot) {
   new OrbitalLabApp(appRoot);
+  window.electronBridge?.ready();
 }

@@ -182,8 +182,8 @@ export class QuickDock {
     const q = getEffectiveQuality();
     const isLow = q === 'low';
     this.perfBtn.classList.toggle('is-accent', !isLow);
-    this.perfBtn.innerHTML = `<span class="ui-svg-icon">${UI_ICONS.perf}</span><span>${isLow ? '极速' : '高清'}</span>`;
-    this.perfBtn.title = `当前性能档位：${isLow ? '极速模式 (最低显卡开销, 1x渲染)' : '高清模式 (1.25x缩放)'}（点击切换）`;
+    this.perfBtn.innerHTML = `<span class="ui-svg-icon">${UI_ICONS.perf}</span><span>${isLow ? '流畅' : '超清'}</span>`;
+    this.perfBtn.title = `当前性能档位：${isLow ? '流畅清晰模式 (零毛玻璃开销 · 自适应原生分辨率，适配双核2.0GHz 60帧)' : '超清特效模式 (毛玻璃 + 最高2x超采样)'}（点击切换）`;
   }
 
   refreshMute(): void {
