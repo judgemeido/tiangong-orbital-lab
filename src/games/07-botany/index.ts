@@ -26,6 +26,7 @@ import type {
 import { getHatchingPattern } from '../../core/materials';
 
 type SensorBand = 'rgb' | 'ir' | 'sar';
+type ScanMode = 'wide' | 'detail';
 type EnvZoneKind = 'night' | 'cloud';
 type TargetVisualKind =
   | 'cargo-ship'
@@ -59,6 +60,8 @@ interface GroundTarget {
   worldY: number;
   captured: boolean;
   missed: boolean;
+  priority: boolean;
+  evidenceQuality: number;
   captureFlash: number;
   tempC?: number; // thermal signature for IR targets
   heading: number;
@@ -84,6 +87,7 @@ interface FloatingBanner {
 interface LevelConfig {
   index: number;
   quota: number;
+  priorityQuota: number;
   maxMissed: number;
   timeLimit: number;
   scrollSpeed: number; // world px / sec
@@ -110,30 +114,30 @@ const BAND_META: Record<
     short: 'RGB',
     key: 'Q',
     wavelength: '450–700 nm',
-    resolution: '0.5 m',
+    resolution: '教学细节档',
     color: '#FFFFFF',
     tintBg: 'rgba(255, 255, 255, 0.12)',
-    desc: '晴空高精度光学成像 · 遇夜暗/浓云失效',
+    desc: '可见纹理细节 · 需合适照明，云会遮挡地表',
   },
   ir: {
     name: '热红外 IR',
     short: 'IR',
     key: 'W',
     wavelength: '8–14 μm',
-    resolution: '2.0 m',
+    resolution: '教学热档',
     color: '#FFE600',
     tintBg: 'rgba(255, 230, 0, 0.14)',
-    desc: '夜视热辐射测温 · 锁定山火与地热异常',
+    desc: '昼夜观测热异常 · 厚云会妨碍地表热观测',
   },
   sar: {
     name: '穿云雷达 SAR',
     short: 'SAR',
     key: 'E',
     wavelength: 'C-Band 5.4 GHz',
-    resolution: '1.0 m',
+    resolution: '教学雷达档',
     color: '#38BDF8',
     tintBg: 'rgba(56, 189, 248, 0.14)',
-    desc: '主动微波穿云透雾 · 全天候洪涝与台风测绘',
+    desc: '主动微波成像 · 多云/夜间可用，但有几何与散射影响',
   },
 };
 
@@ -146,6 +150,7 @@ const LEVEL_CONFIGS: LevelConfig[] = [
   {
     index: 0,
     quota: 6,
+    priorityQuota: 1,
     maxMissed: 3,
     timeLimit: 95,
     scrollSpeed: 72,
@@ -156,6 +161,7 @@ const LEVEL_CONFIGS: LevelConfig[] = [
   {
     index: 1,
     quota: 8,
+    priorityQuota: 2,
     maxMissed: 3,
     timeLimit: 105,
     scrollSpeed: 84,
@@ -166,6 +172,7 @@ const LEVEL_CONFIGS: LevelConfig[] = [
   {
     index: 2,
     quota: 10,
+    priorityQuota: 3,
     maxMissed: 3,
     timeLimit: 118,
     scrollSpeed: 96,
@@ -202,17 +209,17 @@ const META: GameMeta = {
   enTitle: 'EARTH OBSERVATION SAR',
   moduleName: '问天对地观测平台',
   genre: '多波段遥感抓拍',
-  tagline: '操控卫星侧摆取景框，在可见光、热红外与穿云 SAR 雷达间实时切换，完成全天候对地普查',
+  tagline: '规划宽幅与精细观测，在多波段影像中判读灾情证据并提交调查成果',
   accent: '#38BDF8',
   hubAnchor: { x: 0.27, y: 0.52 },
   briefingSteps: [
     {
       title: '卫星侧摆 · 对准过境目标',
-      desc: '移动鼠标或按 A / D 控制卫星左右侧摆（±32°），将中央多波段取景框平稳套住自上而下过境的地面目标。',
+      desc: '移动鼠标或按 A / D 控制卫星左右侧摆（±32°）。C 在宽幅普查与精细成像间切换：宽幅较容易套住目标，精细模式更考验瞄准，但能给重点目标留下更高质量证据。',
     },
     {
       title: '按 Q / W / E 实时切换波段滤镜',
-      desc: '取景框内会实时呈现真实遥感物理成像：Q 可见光拍晴空地物；W 热红外穿透黑夜点亮山火热源；E 合成孔径雷达 (SAR) 直接穿透厚重台风云层暴露决口堤坝！',
+      desc: 'Q 可见光记录晴空地表纹理；W 热红外观测地表热异常，但厚云会遮挡地表信号；E 主动 SAR 在许多云层条件与夜间仍可成像，但雷达散射、侧视阴影与斑点都需要判读。',
     },
     {
       title: '焦点变绿即刻快门抓拍',
@@ -220,25 +227,25 @@ const META: GameMeta = {
     },
   ],
   controlsHint:
-    '移动鼠标 / A·D 控制卫星侧摆 ｜ Q 可见光 RGB · W 热红外 IR · E 穿云雷达 SAR ｜ 左键点击 / Space 快门抓拍',
+    '移动鼠标 / A·D 控制卫星侧摆 ｜ Q RGB · W IR · E SAR ｜ 底部按钮选宽幅/精细（C 切换）｜ 左键 / Space 快门',
   levels: [
     {
       index: 0,
       name: '晴空与夜视',
       subtitle: '可见光高分测绘与晨昏夜暗热红外侦察',
-      objective: '晴空用可见光 (Q)、夜暗区切热红外 (W) 探测隐蔽火点，完成 6 次精准遥感抓拍（漏拍 ≤ 3）',
+      objective: '在有限过境窗口内用 RGB / IR 完成 6 次有效观测；为重点目标选择精细成像并取得高质量证据（可点底部按钮或按 C）',
     },
     {
       index: 1,
       name: '台风穿云 SAR',
-      subtitle: '主动微波雷达穿透浓云探测灾情',
-      objective: '晴空用可见光 (Q)、台风浓云区切穿云雷达 SAR (E) 穿透云层，完成 8 次应急抓拍（漏拍 ≤ 3）',
+      subtitle: '多云/夜间的主动微波观测与灾情判读',
+      objective: '结合天气、SAR / RGB 与宽幅覆盖完成 8 次应急观测；至少为 2 个重点目标取得高质量影像（漏拍 ≤ 3）',
     },
     {
       index: 2,
-      name: '全天候普查',
+      name: '多源综合普查',
       subtitle: '高速轨下点 · 晴空/夜暗/台风三波段联测',
-      objective: '在高速过境轨道上灵活切换 RGB (Q) / IR (W) / SAR (E)，全天候完成 10 次紧急普查（漏拍 ≤ 3）',
+      objective: '调度 RGB / IR / SAR 与宽幅/精细模式完成 10 次普查；为至少 3 个重点目标提交高质量证据（漏拍 ≤ 3）',
     },
   ],
   codexIds: ['eo-multispectral', 'eo-thermal-ir', 'eo-sar-radar'],
@@ -299,6 +306,7 @@ class EarthObservationGame implements GameInstance {
   // Orbital & sensor state
   private scrollY = 0; // total scrolled world px
   private activeBand: SensorBand = 'rgb';
+  private scanMode: ScanMode = 'wide';
   private swathXNorm = 0.5; // 0.14..0.86
   private targetSwathXNorm = 0.5;
   private rollAngleDeg = 0; // -32..+32
@@ -308,6 +316,8 @@ class EarthObservationGame implements GameInstance {
 
   // Mission counters
   private capturedCount = 0;
+  private priorityCapturedCount = 0;
+  private priorityMissedCount = 0;
   private missedCount = 0;
   private wrongBandShots = 0;
   private combo = 0;
@@ -332,6 +342,9 @@ class EarthObservationGame implements GameInstance {
   private btnIr: HTMLButtonElement | null = null;
   private btnSar: HTMLButtonElement | null = null;
   private btnShutter: HTMLButtonElement | null = null;
+  private btnWideMode: HTMLButtonElement | null = null;
+  private btnDetailMode: HTMLButtonElement | null = null;
+  private scanModeStatus: HTMLSpanElement | null = null;
 
   private onKeyDownBound: (e: KeyboardEvent) => void;
   private onKeyUpBound: (e: KeyboardEvent) => void;
@@ -395,7 +408,8 @@ class EarthObservationGame implements GameInstance {
     const y = topSafe;
     const w = Math.max(520, this.width - sidePad * 2);
     const h = Math.max(320, this.height - topSafe - botSafe);
-    const swathW = clamp(w * 0.21, 206, 258);
+    const scanModeScale = this.scanMode === 'detail' ? 0.72 : 1.32;
+    const swathW = clamp(w * 0.21, 206, 258) * scanModeScale;
     const swathH = clamp(h * 0.31, 134, 174);
     const swathY = y + h * 0.56 - swathH * 0.5;
     this.cachedStage.x = x;
@@ -416,6 +430,7 @@ class EarthObservationGame implements GameInstance {
   private buildTactileDeck(): void {
     const deck = this.host.hud.getTactileDeck();
     this.host.hud.clearTactileDeck();
+    deck.classList.add('hud-tactile-deck--botany');
 
     const makeBtn = (label: string, keyHint: string, onClick: () => void): HTMLButtonElement => {
       const btn = document.createElement('button');
@@ -434,6 +449,39 @@ class EarthObservationGame implements GameInstance {
     this.btnIr = makeBtn('热红外 IR', 'W', () => this.selectBand('ir'));
     this.btnSar = makeBtn('穿云雷达 SAR', 'E', () => this.selectBand('sar'));
     this.btnShutter = makeBtn('快门抓拍', 'Space', () => this.triggerShutter());
+
+    const modeControl = document.createElement('div');
+    modeControl.className = 'botany-mode-control';
+    modeControl.setAttribute('role', 'group');
+    modeControl.setAttribute('aria-label', '成像模式');
+
+    const modeHeading = document.createElement('div');
+    modeHeading.className = 'botany-mode-heading';
+    modeHeading.innerHTML = '<span>成像模式</span><span class="k-badge">C 切换</span>';
+    modeControl.appendChild(modeHeading);
+
+    const modeButtons = document.createElement('div');
+    modeButtons.className = 'botany-mode-buttons';
+    this.btnWideMode = document.createElement('button');
+    this.btnWideMode.type = 'button';
+    this.btnWideMode.className = 'deck-ctrl-btn botany-mode-option';
+    this.btnWideMode.textContent = '宽幅普查';
+    this.btnWideMode.setAttribute('aria-pressed', 'true');
+    this.btnWideMode.addEventListener('click', () => this.setScanMode('wide'));
+    this.btnDetailMode = document.createElement('button');
+    this.btnDetailMode.type = 'button';
+    this.btnDetailMode.className = 'deck-ctrl-btn botany-mode-option';
+    this.btnDetailMode.textContent = '精细成像';
+    this.btnDetailMode.setAttribute('aria-pressed', 'false');
+    this.btnDetailMode.addEventListener('click', () => this.setScanMode('detail'));
+    modeButtons.append(this.btnWideMode, this.btnDetailMode);
+    modeControl.appendChild(modeButtons);
+
+    this.scanModeStatus = document.createElement('span');
+    this.scanModeStatus.className = 'botany-mode-status';
+    modeControl.appendChild(this.scanModeStatus);
+    deck.appendChild(modeControl);
+    this.syncDeckButtons();
   }
 
   private syncDeckButtons(): void {
@@ -452,6 +500,39 @@ class EarthObservationGame implements GameInstance {
       const readyLock = this.lockedTargetId !== null && this.lockedMismatchBand === null;
       this.btnShutter.classList.toggle('is-gold', readyLock);
     }
+    const detail = this.scanMode === 'detail';
+    this.btnWideMode?.classList.toggle('is-active', !detail);
+    this.btnWideMode?.setAttribute('aria-pressed', String(!detail));
+    this.btnDetailMode?.classList.toggle('is-active', detail);
+    this.btnDetailMode?.setAttribute('aria-pressed', String(detail));
+    if (this.scanModeStatus) {
+      this.scanModeStatus.textContent = detail
+        ? '视场较窄 · 重点证据质量更高'
+        : '覆盖较宽 · 重点证据质量一般';
+    }
+  }
+
+  private toggleScanMode(): void {
+    this.setScanMode(this.scanMode === 'wide' ? 'detail' : 'wide');
+  }
+
+  private setScanMode(mode: ScanMode): void {
+    if (this.paused || this.finished || mode === this.scanMode) return;
+    this.scanMode = mode;
+    // The cached geometry includes the active sensor footprint.
+    this.lastStageW = -1;
+    this.lastStageH = -1;
+    this.getStageRect();
+    this.host.audio.playSwitch();
+    this.showBanner(
+      this.scanMode === 'wide'
+        ? '宽幅普查 · 覆盖更宽，重点目标证据质量较低'
+        : '精细成像 · 成像幅宽变窄，瞄准重点目标可获得高质量证据',
+      'info',
+      1.8
+    );
+    this.syncDeckButtons();
+    this.syncHud();
   }
 
   private selectBand(band: SensorBand): void {
@@ -494,6 +575,7 @@ class EarthObservationGame implements GameInstance {
     this.elapsed = 0;
     this.scrollY = 0;
     this.activeBand = 'rgb';
+    this.scanMode = 'wide';
     this.swathXNorm = 0.5;
     this.targetSwathXNorm = 0.5;
     this.rollAngleDeg = 0;
@@ -502,6 +584,8 @@ class EarthObservationGame implements GameInstance {
     this.sarScanPhase = 0;
 
     this.capturedCount = 0;
+    this.priorityCapturedCount = 0;
+    this.priorityMissedCount = 0;
     this.missedCount = 0;
     this.wrongBandShots = 0;
     this.combo = 0;
@@ -526,7 +610,7 @@ class EarthObservationGame implements GameInstance {
     this.host.hud.setObjective(lvl.objective);
     this.host.hud.setControlsHint(META.controlsHint);
     this.host.hud.setMetrics([
-      { id: 'progress', label: '已测绘目标', value: `0/${this.config.quota}`, ratio: 0, status: 'info' },
+      { id: 'progress', label: '目标 / 重点证据', value: `0/${this.config.quota} · 重点0/${this.config.priorityQuota}`, ratio: 0, status: 'info' },
       { id: 'band', label: '成像波段', value: '可见光 RGB', status: 'nominal' },
       { id: 'roll', label: '卫星侧摆角', value: '0.0°', status: 'info' },
       { id: 'combo', label: '连击 / 漏拍', value: `×0 · 漏0/${this.config.maxMissed}`, status: 'nominal' },
@@ -543,6 +627,7 @@ class EarthObservationGame implements GameInstance {
   public destroy(): void {
     this.destroyed = true;
     cancelAnimationFrame(this.rafId);
+    this.host.hud.getTactileDeck().classList.remove('hud-tactile-deck--botany');
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('keyup', this.onKeyUpBound);
     this.canvas.removeEventListener('pointermove', this.onPointerMoveBound);
@@ -642,6 +727,8 @@ class EarthObservationGame implements GameInstance {
         worldY,
         captured: false,
         missed: false,
+        priority: (this.nextTargetId - 1) % 3 === 0,
+        evidenceQuality: 0,
         captureFlash: 0,
         tempC,
         heading: (hash01(seed + 9) - 0.5) * 0.7,
@@ -654,7 +741,7 @@ class EarthObservationGame implements GameInstance {
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
-    if (e.repeat && (e.code === 'Space' || e.code === 'KeyQ' || e.code === 'KeyW' || e.code === 'KeyE')) {
+    if (e.repeat && (e.code === 'Space' || e.code === 'KeyQ' || e.code === 'KeyW' || e.code === 'KeyE' || e.code === 'KeyC')) {
       return;
     }
     this.keys.add(e.code);
@@ -672,6 +759,9 @@ class EarthObservationGame implements GameInstance {
     } else if (e.code === 'Space') {
       e.preventDefault();
       this.triggerShutter();
+    } else if (e.code === 'KeyC') {
+      e.preventDefault();
+      this.toggleScanMode();
     }
   }
 
@@ -772,7 +862,7 @@ class EarthObservationGame implements GameInstance {
         );
       } else {
         this.showBanner(
-          `晴空地物精细判读 · 请按 ${need.key} 切可见光 RGB 获得 0.5m 真彩影像`,
+          `晴空地物纹理判读 · 请按 ${need.key} 切可见光 RGB 获取教学高细节影像`,
           'caution',
           2.2
         );
@@ -781,7 +871,7 @@ class EarthObservationGame implements GameInstance {
       return;
     }
 
-    // Valid capture!
+    // Valid capture. Wide scan trades evidence quality for a much larger footprint.
     target.captured = true;
     target.captureFlash = 1.0;
     this.capturedCount++;
@@ -789,7 +879,12 @@ class EarthObservationGame implements GameInstance {
     this.bestCombo = Math.max(this.bestCombo, this.combo);
 
     const centerAccuracy = clamp(1 - Math.hypot(tx - viewCx, ty - viewCy) / (st.swathW * 0.5), 0.35, 1);
-    const pts = Math.round(120 * centerAccuracy + Math.min(this.combo, 6) * 20);
+    const offNadirPenalty = Math.abs(this.rollAngleDeg) / 32;
+    const modeQuality = this.scanMode === 'detail' ? 1 : 0.76;
+    target.evidenceQuality = clamp((0.68 + centerAccuracy * 0.32) * modeQuality * (1 - offNadirPenalty * 0.18), 0.25, 1);
+    if (target.priority && target.evidenceQuality >= 0.78) this.priorityCapturedCount++;
+    const qualityBonus = Math.round(target.evidenceQuality * (this.scanMode === 'detail' ? 70 : 25));
+    const pts = Math.round(100 * centerAccuracy + qualityBonus + Math.min(this.combo, 6) * 18);
     this.score += pts;
 
     this.host.audio.playLock();
@@ -798,7 +893,7 @@ class EarthObservationGame implements GameInstance {
     this.stamps.push({
       x: tx,
       y: ty,
-      label: `${target.label} +${pts}`,
+      label: `${target.priority ? '重点 ' : ''}${target.label} · Q${Math.round(target.evidenceQuality * 100)} +${pts}`,
       band: this.activeBand,
       life: 1.25,
       maxLife: 1.25,
@@ -809,9 +904,11 @@ class EarthObservationGame implements GameInstance {
     if (target.requiredBand === 'rgb') this.host.unlockCodex('eo-multispectral');
 
     this.showBanner(
-      `已抓拍 ${target.code} ${target.label}（${BAND_META[this.activeBand].short} · 连击 ×${this.combo}）`,
-      'nominal',
-      1.6
+      target.priority && target.evidenceQuality < 0.78
+        ? `影像已存档，但重点目标证据偏弱（${Math.round(target.evidenceQuality * 100)}%）；下个重点目标可切精细模式`
+        : `已抓拍 ${target.code} ${target.label}（${BAND_META[this.activeBand].short} · ${this.scanMode === 'detail' ? '精细' : '宽幅'} · 质量 ${Math.round(target.evidenceQuality * 100)}%）`,
+      target.priority && target.evidenceQuality < 0.78 ? 'caution' : 'nominal',
+      2.1
     );
     this.syncHud();
 
@@ -836,7 +933,11 @@ class EarthObservationGame implements GameInstance {
       }
       stars = 1;
       if (this.missedCount <= 1 && this.wrongBandShots <= 2) stars = 2;
-      if (this.missedCount === 0 && this.wrongBandShots <= 1) stars = 3;
+      if (
+        this.missedCount === 0 &&
+        this.wrongBandShots <= 1 &&
+        this.priorityCapturedCount >= this.config.priorityQuota
+      ) stars = 3;
       this.score += Math.round(this.timeLeft * 6) + (this.config.maxMissed - this.missedCount) * 80;
     } else {
       this.host.audio.playCritical();
@@ -844,27 +945,27 @@ class EarthObservationGame implements GameInstance {
 
     const scienceByLevel = [
       {
-        title: '热红外 8–14 μm 窗口：黑夜里的隐形火眼',
-        gameAction: '在晨昏线夜暗带切至热红外 IR，使肉眼不可见的夜间林火瞬间亮起高温等温线。',
+        title: '热红外：昼夜观测地表热异常',
+        gameAction: '在夜暗区切换热红外层，比较林火候选点与周边背景温度；云层遮挡时不把缺失信号误判为无火情。',
         realStationFact:
-          '任何高于绝对零度的物体都在向外发射热辐射。气象与资源卫星利用大气热红外窗口（8–14 μm），无需太阳光照即可全天候监测森林山火、火山喷发与城市热岛。',
-        realData: '大气红外窗 8–14 μm ｜ 火点识别温度灵敏度 < 0.2 K',
+          '地表会发射热红外辐射，因此热红外观测不依赖太阳照明，可在夜间用于识别热异常。但云层和大气会影响地表信号；具体波段、空间分辨率和温度灵敏度取决于传感器与观测条件。',
+        realData: '热红外可昼夜观测 ｜ 云、大气、发射率与传感器特性都会影响判读',
         codexId: 'eo-thermal-ir',
       },
       {
-        title: '合成孔径雷达 (SAR)：穿透台风浓云的“千里眼”',
-        gameAction: '面对台风浓云遮挡，切换 C-Band SAR 主动微波穿云锁定洪涝决口与遇险油轮。',
+        title: '合成孔径雷达 (SAR)：主动微波成像',
+        gameAction: '在多云/夜间情境使用 SAR 获取灾区散射影像，再结合灾前影像和地形线索判读疑似淹没区。',
         realStationFact:
-          '可见光波长仅微米级，遇水滴即被散射遮挡；而 SAR 发射厘米级主动微波脉冲，能直接穿透暴雨云层与黑夜，并借助卫星高速运动合成超大虚拟孔径实现米级防灾成像。',
-        realData: 'C-Band 5.4 GHz (λ ≈ 5.6 cm) ｜ 全天时全天候穿云测绘',
+          'SAR 主动发射并接收微波回波，通常可在夜间以及多云条件下观测地表。雷达影像记录的是散射特性，不是云下可见光照片；入射角、地形阴影、叠掩和斑点都会影响解译。',
+        realData: '主动微波 ｜ 多云/夜间能力不等于无条件观测或零误判',
         codexId: 'eo-sar-radar',
       },
       {
-        title: '多源遥感融合：可见光、热红外与 SAR 协同普查',
-        gameAction: '在高速轨下点走廊中综合调度 RGB、IR、SAR 三波段与 ±32° 卫星敏捷侧摆完成应急普查。',
+        title: '多源遥感融合：不同证据相互补充',
+        gameAction: '调度模拟 RGB、热红外和 SAR 影像，并按任务需要选择宽幅或精细观测，提交带不确定性标记的应急图层。',
         realStationFact:
-          '中国“高分”系列与空间站光学/微波对地观测载荷协同组网：晴空靠高分光学辨细节、夜间靠红外抓火情、台风暴雨靠 SAR 查洪涝，共同守护防灾减灾与海洋监测。',
-        realData: '敏捷卫星侧摆能力 ±30°–45° ｜ 重访应急响应小时级',
+          '不同遥感平台与载荷可提供互补信息：可见光适合观察照明条件下的地物纹理，热红外反映热辐射，SAR 反映微波散射。它们的空间/时间分辨率和覆盖能力各异；本关三种图层是教学模拟，不代表同一现役空间站载荷组合。',
+        realData: '多源互补 ｜ 观测能力取决于具体平台、载荷与过境条件',
         codexId: 'eo-multispectral',
       },
     ];
@@ -878,7 +979,7 @@ class EarthObservationGame implements GameInstance {
         ? `成功完成【${lvl.name}】对地遥感测绘任务，获取 ${this.capturedCount} 幅有效多波段遥感影像！`
         : this.missedCount > this.config.maxMissed
           ? `过境漏拍次数超过上限（${this.missedCount}/${this.config.maxMissed}），请提前关注上方目标预告并及时切换波段。`
-          : `轨道窗口时间耗尽（已测绘 ${this.capturedCount}/${this.config.quota}），尝试加快侧摆对准与波段切换节奏。`,
+          : `轨道窗口时间耗尽（已测绘 ${this.capturedCount}/${this.config.quota}）；可用宽幅模式增加覆盖，为重点目标再切精细模式取证。`,
       metrics: [
         {
           label: '测绘目标',
@@ -900,6 +1001,11 @@ class EarthObservationGame implements GameInstance {
           value: `${this.wrongBandShots} 次`,
           status: this.wrongBandShots === 0 ? 'nominal' : 'caution',
         },
+        {
+          label: '高质量重点证据',
+          value: `${this.priorityCapturedCount}/${this.config.priorityQuota}（漏过 ${this.priorityMissedCount}）`,
+          status: this.priorityCapturedCount >= this.config.priorityQuota ? 'nominal' : 'caution',
+        },
       ],
       scienceCard: scienceByLevel[this.levelIdx],
     };
@@ -914,12 +1020,12 @@ class EarthObservationGame implements GameInstance {
       this.missedCount === 0 ? 'nominal' : this.missedCount < this.config.maxMissed ? 'caution' : 'critical';
 
     this.host.hud.updateMetric('progress', {
-      value: `${this.capturedCount}/${this.config.quota}`,
+      value: `${this.capturedCount}/${this.config.quota} · 重点${this.priorityCapturedCount}/${this.config.priorityQuota}`,
       ratio: progressRatio,
       status: progressRatio >= 1 ? 'nominal' : 'info',
     });
     this.host.hud.updateMetric('band', {
-      value: `${bandInfo.short} · ${bandInfo.resolution}`,
+      value: `${bandInfo.short} · ${this.scanMode === 'detail' ? '重点精细' : '宽幅普查'}`,
       status: this.activeBand === 'sar' ? 'nominal' : this.activeBand === 'ir' ? 'caution' : 'info',
     });
     this.host.hud.updateMetric('roll', {
@@ -982,9 +1088,14 @@ class EarthObservationGame implements GameInstance {
         if (sy > st.y + st.h + 24) {
           t.missed = true;
           this.missedCount++;
+          if (t.priority) this.priorityMissedCount++;
           this.combo = 0;
           this.host.audio.playWarning();
-          this.showBanner(`目标 ${t.code} (${t.label}) 已飞离视场 · 漏拍 ${this.missedCount}/${this.config.maxMissed}`, 'critical', 2.0);
+          this.showBanner(
+            `目标 ${t.code} (${t.priority ? '重点 · ' : ''}${t.label}) 已飞离视场 · 漏拍 ${this.missedCount}/${this.config.maxMissed}`,
+            'critical',
+            2.0
+          );
           if (this.missedCount > this.config.maxMissed) {
             this.finishMission(false);
             return;
@@ -1521,7 +1632,7 @@ class EarthObservationGame implements GameInstance {
       ctx.font = '700 11.5px "JetBrains Mono", "Noto Sans SC", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'top';
-      ctx.fillText(tag, 0, 28);
+      ctx.fillText(`${t.priority ? '★重点 · ' : ''}${tag}`, 0, 28);
 
       ctx.restore();
     }
@@ -1914,7 +2025,7 @@ class EarthObservationGame implements GameInstance {
     ctx.fillText(badgeText, vx + 2, vy - 10);
 
     // Bottom status line below viewfinder (zero rounded box)
-    let statusText = '侧摆对准过境目标 · Q/W/E 切波段';
+    let statusText = `${this.scanMode === 'wide' ? '宽幅覆盖' : '精细成像'} · 底部按钮 / C 切换 · Q/W/E 选波段`;
     let statusColor = 'rgba(255, 255, 255, 0.78)';
     if (validLock) {
       statusText = '焦点锁定 · 点击或按 Space 抓拍';

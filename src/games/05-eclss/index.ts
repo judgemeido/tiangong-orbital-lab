@@ -48,6 +48,7 @@ interface GnssSat {
   y: number;
   multipath: boolean;
   ionoAffected: boolean;
+  terrainBlocked: boolean;
   multipathBiasPx: number;
   ionoBiasPx: number;
   reflectPt: { x: number; y: number } | null;
@@ -80,6 +81,7 @@ interface TargetMission {
   initialClockBiasNs: number; // e.g., -180 .. +180 ns
   maxPatience: number;
   patience: number;
+  routePenaltyPaid?: boolean;
 }
 
 interface FloatingNote {
@@ -101,7 +103,7 @@ interface LevelConfig {
   hasIono: boolean;
   movingTargets: boolean;
   lockToleranceMeters: number; // required residual error to lock
-  gdopLimit: number;
+  geometryScoreLimit: number;
   mapStyle: 'mountain' | 'cbd' | 'coastal-metro';
   missions: { title: string; kind: TargetMission['kind'] }[];
 }
@@ -110,13 +112,13 @@ const LEVEL_CONFIGS: LevelConfig[] = [
   {
     targetFixes: 4,
     timeLimit: 120,
-    satCount: 5,
+    satCount: 6,
     satSpeedScale: 0.55,
     hasBuildings: false,
     hasIono: false,
     movingTargets: false,
     lockToleranceMeters: 2.8,
-    gdopLimit: 3.6,
+    geometryScoreLimit: 3.6,
     mapStyle: 'mountain',
     missions: [
       { title: '山区登山求救信标', kind: 'hiker' },
@@ -134,7 +136,7 @@ const LEVEL_CONFIGS: LevelConfig[] = [
     hasIono: false,
     movingTargets: true,
     lockToleranceMeters: 2.2,
-    gdopLimit: 3.1,
+    geometryScoreLimit: 3.1,
     mapStyle: 'cbd',
     missions: [
       { title: 'CBD 高架自动驾驶车', kind: 'car' },
@@ -153,7 +155,7 @@ const LEVEL_CONFIGS: LevelConfig[] = [
     hasIono: true,
     movingTargets: true,
     lockToleranceMeters: 1.6,
-    gdopLimit: 2.8,
+    geometryScoreLimit: 2.8,
     mapStyle: 'coastal-metro',
     missions: [
       { title: '跨海大桥无人巡检车', kind: 'car' },
@@ -173,6 +175,17 @@ const CBD_BUILDINGS: BuildingFootprint[] = [
   { nx: 0.66, ny: 0.61, nw: 0.085, nh: 0.11, heightFloors: 58, label: 'T4' },
 ];
 
+const MOUNTAIN_ROUTES = {
+  valley: [
+    { nx: 0.32, ny: 0.64 },
+    { nx: 0.54, ny: 0.69 },
+  ],
+  ridge: [
+    { nx: 0.32, ny: 0.43 },
+    { nx: 0.54, ny: 0.38 },
+  ],
+} as const;
+
 const META: GameMeta = {
   id: 'eclss',
   number: '05',
@@ -181,43 +194,43 @@ const META: GameMeta = {
   enTitle: 'BEIDOU GNSS PRECISION',
   moduleName: '核心舱时空定位终端',
   genre: '卫星几何交会定位',
-  tagline: '选星构建三球交会、校准纳秒原子钟差、剔除高楼多径误差锁定精确坐标',
+  tagline: '配置足够且分布合理的卫星观测，处理钟差、地形遮挡与城市多径，交付可信坐标',
   accent: '#38BDF8',
   hubAnchor: { x: 0.5, y: 0.78 },
   briefingSteps: [
     {
-      title: '选 3 颗卫星构筑三球交会',
-      desc: '点击地图外圈的北斗卫星发射测距信号；尽量挑选呈三角张开的 3 颗卫星（降低几何精度因子 GDOP），避免挤在同一侧。',
+      title: '选至少 4 颗卫星建立解算几何',
+      desc: '点击地图外圈的北斗卫星加入观测；一般三维定位还要解算接收机钟差，至少需要 4 颗可用卫星。尽量让它们在天空中分布均匀。',
     },
     {
-      title: '校准纳秒钟差 · 收拢定位三角',
-      desc: '时钟偏差 1 微秒（1000 ns）定位就会偏 300 米！用滚轮、拖动底部钟差标尺或按 A/D 微调纳秒钟偏，亲眼看着三条测距弧收拢成唯一绿点。',
+      title: '调节接收机钟差 · 检查定位质量',
+      desc: '时间误差会转化为测距误差；用滚轮、拖动底部标尺或按 A/D 调整教学模型中的接收机钟差，再结合几何分布观察估计位置变化。',
     },
     {
-      title: '避开高楼多径 + 双频消电离层',
-      desc: '高楼会反射低仰角卫星信号（琥珀折线），取消该星改选晴空高仰角星；L3 遇电离层扰动按 Q 开启双频校正（B1C+B2a），误差达标后按 Space 锁定坐标！',
+      title: '识别多径 · 双频减弱一阶电离层项',
+      desc: '城市关可启用异常观测筛查，再检查可用卫星数是否仍足够；L3 可在快速巡测与稳定精测间取舍，双频组合可减弱一阶电离层影响，但不会消除多径。',
     },
   ],
   controlsHint:
-    '点击卫星选星/取消 · 滚轮 / A·D / 拖动标尺校准纳秒钟差 ｜ Space 锁定坐标 · Q 双频消电离层 · E 清空选星',
+    '点击卫星选星/取消 · 滚轮 / A·D / 拖动标尺调节钟差 ｜ Space 提交坐标 · Q 双频组合 · E 清空选星',
   levels: [
     {
       index: 0,
-      name: '三球交会初体验',
-      subtitle: '卫星构型选择与纳秒钟差收拢',
-      objective: '选 3 颗呈三角分布的北斗卫星，微调钟差使测距弧精确交会（误差 < 2.8m），按 Space 锁定 4 个目标',
+      name: '山区失联搜救',
+      subtitle: '路线取舍、地形遮挡与搜救定位',
+      objective: '至少保留 4 颗可用卫星，选择快速谷地路线或耗时更长的开阔山脊路线，完成 4 个搜救定位点',
     },
     {
       index: 1,
       name: '城市峡谷抗多径',
-      subtitle: '剔除高楼反射卫星并追踪移动目标',
-      objective: '避开撞上高楼产生琥珀反射线的低仰角星，改选晴空高仰角星校准锁定 5 个城市目标（误差 < 2.2m）',
+      subtitle: '移动目标、异常观测筛查与星座几何',
+      objective: '追踪 5 个城市移动目标；启用异常观测筛查后仍须保有至少 4 颗可用卫星，避免把多径测量纳入定位',
     },
     {
       index: 2,
-      name: '双频厘米级精测',
-      subtitle: 'B1C+B2a 双频消电离层与动态精测',
-      objective: '结合双频消电离层 (Q)、无遮挡选星与高精度钟差同步，完成 6 次精密定位（误差 < 1.6m）',
+      name: '港区应急测量',
+      subtitle: '快速巡测与稳定观测的交付取舍',
+      objective: '在 6 个动态港区目标间选择快速交付或稳定精测；精测需维持合格观测一段时间，双频组合仅用于减弱一阶电离层影响',
     },
   ],
   codexIds: ['gnss-trilateration', 'gnss-atomic-clock', 'gnss-multipath'],
@@ -310,10 +323,20 @@ export const eclssGame: GameModule = {
     let score = 0;
     let bestErrorMeters = 99;
     let combo = 0;
+    let precisionFixes = 0;
+    let rapidFixes = 0;
+    let filteredObservationCount = 0;
+    let routeMode: 'valley' | 'ridge' = 'valley';
+    let ridgeRoutesUsed = 0;
+    let routeChoiceLocked = false;
+    let multipathFilterEnabled = false;
+    let captureMode: 'rapid' | 'precision' = 'rapid';
+    let precisionCaptureActive = false;
+    let precisionCaptureProgress = 0;
     let dualFreqEnabled = false; // Q: B1C + B2a ionospheric elimination
     let userClockOffsetNs = 0; // -240 .. +240 ns adjustable by player
     let computedErrorMeters = 99;
-    let computedGdop = 9.9;
+    let computedGeometryScore = 9.9;
     let canLockNow = false;
     let estimatedFix = { x: 0, y: 0, valid: false };
     let lockFlashTimer = 0;
@@ -335,6 +358,9 @@ export const eclssGame: GameModule = {
     let btnDualFreq: HTMLButtonElement | null = null;
     let btnLock: HTMLButtonElement | null = null;
     let btnClear: HTMLButtonElement | null = null;
+    let btnRoute: HTMLButtonElement | null = null;
+    let btnMultipathFilter: HTMLButtonElement | null = null;
+    let btnCaptureMode: HTMLButtonElement | null = null;
 
     const toastCooldowns = new Map<string, number>();
 
@@ -405,8 +431,12 @@ export const eclssGame: GameModule = {
 
     function spawnNextTarget(): void {
       const cfg = getCfg();
+      if (cfg.mapStyle === 'mountain') routeMode = 'valley';
       const spec = cfg.missions[missionCursor % cfg.missions.length];
       missionCursor++;
+      routeChoiceLocked = false;
+      precisionCaptureActive = false;
+      precisionCaptureProgress = 0;
 
       // Pick clean coordinates away from CBD building footprints so target sits on roads/channels
       let nx = 0.34 + Math.random() * 0.32;
@@ -424,7 +454,6 @@ export const eclssGame: GameModule = {
         nx = s.nx + (Math.random() - 0.5) * 0.04;
         ny = s.ny + (Math.random() - 0.5) * 0.04;
       }
-
       // Non-zero real nanosecond clock bias (-165..-55 or +55..+165 ns) so calibration is genuinely meaningful!
       const sign = Math.random() < 0.5 ? -1 : 1;
       const biasNs = sign * Math.round(55 + Math.random() * 105);
@@ -439,8 +468,11 @@ export const eclssGame: GameModule = {
         initialClockBiasNs: biasNs,
         maxPatience: levelIndex === 0 ? 48 : levelIndex === 1 ? 42 : 36,
         patience: levelIndex === 0 ? 48 : levelIndex === 1 ? 42 : 36,
+        routePenaltyPaid: false,
       };
       userClockOffsetNs = 0;
+      if (btnRoute) btnRoute.disabled = false;
+      updateDeckButtons();
     }
 
     function getTargetCanvasPosInto(mr: MapRect, out: { x: number; y: number }): { x: number; y: number } {
@@ -459,15 +491,15 @@ export const eclssGame: GameModule = {
       const targetPos = getTargetCanvasPosInto(mr, tmpTargetPos);
       const mapInnerH = mr.h - 46;
 
-      // 1. Evaluate each satellite's signal quality (building multipath + ionosphere front)
+      // 1. Evaluate each satellite's signal quality (terrain masking, urban multipath, ionosphere)
       selectedScratch.length = 0;
       for (let i = 0; i < sats.length; i++) {
         const sat = sats[i];
-        if (sat.selected) selectedScratch.push(sat);
         sat.multipath = false;
         sat.multipathBiasPx = 0;
         sat.ionoAffected = false;
         sat.ionoBiasPx = 0;
+        sat.terrainBlocked = false;
 
         if (!sat.reflectPt) sat.reflectPt = { x: 0, y: 0 };
 
@@ -486,6 +518,15 @@ export const eclssGame: GameModule = {
           }
         }
 
+        if (cfg.mapStyle === 'mountain') {
+          const elevationMask = routeMode === 'valley' ? 47 : 25;
+          sat.terrainBlocked = sat.elevationDeg < elevationMask;
+          if (sat.terrainBlocked) {
+            sat.reflectPt.x = lerp(sat.x, targetPos.x, 0.56);
+            sat.reflectPt.y = lerp(sat.y, targetPos.y, 0.56);
+          }
+        }
+
         if (cfg.hasIono) {
           for (let fIdx = 0; fIdx < ionoFronts.length; fIdx++) {
             const fr = ionoFronts[fIdx];
@@ -495,15 +536,23 @@ export const eclssGame: GameModule = {
             const fry = fr.ryNorm * mapInnerH;
             if (segIntersectsEllipse(sat.x, sat.y, targetPos.x, targetPos.y, fx, fy, frx, fry)) {
               sat.ionoAffected = true;
-              sat.ionoBiasPx = dualFreqEnabled ? 0 : 22;
+              sat.ionoBiasPx = dualFreqEnabled ? 3 : 22;
               break;
             }
           }
         }
+
+        if (
+          sat.selected &&
+          !sat.terrainBlocked &&
+          !(levelIndex === 1 && multipathFilterEnabled && sat.multipath)
+        ) {
+          selectedScratch.push(sat);
+        }
       }
 
-      if (selectedScratch.length < 3 || !activeTarget) {
-        computedGdop = 9.9;
+      if (selectedScratch.length < 4 || !activeTarget) {
+      computedGeometryScore = 9.9;
         computedErrorMeters = 99;
         canLockNow = false;
         estimatedFix.valid = false;
@@ -523,11 +572,12 @@ export const eclssGame: GameModule = {
         maxGap = Math.max(maxGap, next - anglesScratch[i]);
       }
       const spreadPenalty = clamp((maxGap - 2.09) / 2.2, 0, 1.8);
-      computedGdop = Number((1.35 + spreadPenalty * 2.6 + (selectedScratch.length === 4 ? -0.15 : 0)).toFixed(2));
+      computedGeometryScore = Number((1.35 + spreadPenalty * 2.6 + (selectedScratch.length === 4 ? -0.15 : 0)).toFixed(2));
 
       // 3. Residual clock bias (ns) -> meters
       const residualClockNs = activeTarget.initialClockBiasNs + userClockOffsetNs;
-      const clockErrM = Math.abs(residualClockNs) * 0.14;
+      // Teaching conversion from receiver clock error to one-way pseudorange error.
+      const clockErrM = Math.abs(residualClockNs) * 0.299792458;
 
       let mpErrM = 0;
       let ionoErrM = 0;
@@ -543,10 +593,11 @@ export const eclssGame: GameModule = {
           biasVecX += (dx / d) * 26;
           biasVecY += (dy / d) * 26;
         }
-        if (s.ionoAffected && !dualFreqEnabled) {
-          ionoErrM += 8.2;
-          biasVecX += (dx / d) * 18;
-          biasVecY += (dy / d) * 18;
+        if (s.ionoAffected) {
+          ionoErrM += dualFreqEnabled ? 0.35 : 8.2;
+          const residualBias = dualFreqEnabled ? 5 : 18;
+          biasVecX += (dx / d) * residualBias;
+          biasVecY += (dy / d) * residualBias;
         }
       }
 
@@ -557,15 +608,23 @@ export const eclssGame: GameModule = {
       estimatedFix.valid = true;
 
       computedErrorMeters = Number(
-        Math.max(0.18, (clockErrM + mpErrM + ionoErrM) * (0.72 + computedGdop * 0.16)).toFixed(2)
+        Math.max(0.18, (clockErrM + mpErrM + ionoErrM) * (0.72 + computedGeometryScore * 0.16)).toFixed(2)
       );
 
+      const rapidL3 = levelIndex === 2 && captureMode === 'rapid';
+      const acceptableError = rapidL3 ? 18 : cfg.lockToleranceMeters;
+      let hasIonoObservation = false;
+      for (let i = 0; i < selectedScratch.length; i++) {
+        if (selectedScratch[i].ionoAffected) {
+          hasIonoObservation = true;
+          break;
+        }
+      }
       canLockNow =
-        selectedScratch.length >= 3 &&
-        computedGdop <= cfg.gdopLimit &&
-        computedErrorMeters <= cfg.lockToleranceMeters &&
-        mpErrM === 0 &&
-        ionoErrM === 0;
+        selectedScratch.length >= 4 &&
+        computedGeometryScore <= cfg.geometryScoreLimit &&
+        computedErrorMeters <= acceptableError &&
+        (rapidL3 || (mpErrM === 0 && (!hasIonoObservation || dualFreqEnabled)));
     }
 
     function attemptLockFix(): void {
@@ -575,35 +634,54 @@ export const eclssGame: GameModule = {
       const mr = getMapRect(width, height);
       const tPos = getTargetCanvasPosInto(mr, tmpTargetPos);
       const selected = sats.filter((s) => s.selected);
+      const rapidL3 = levelIndex === 2 && captureMode === 'rapid';
 
-      if (selected.length < 3) {
-        host.audio.playWarning();
-        addNote(tPos.x, tPos.y - 26, '至少需要选中 3 颗北斗卫星才能交会定位！', '#fbbf24');
+      if (precisionCaptureActive) {
+        precisionCaptureActive = false;
+        precisionCaptureProgress = 0;
+        addNote(tPos.x, tPos.y - 26, '稳定观测已取消；可重新调整后开始精测', '#fbbf24');
+        updateDeckButtons();
         return;
       }
-      if (selected.some((s) => s.multipath)) {
+
+      if (selected.length < 4) {
         host.audio.playWarning();
-        addNote(tPos.x, tPos.y - 26, '存在高楼多径反射星（琥珀折线），请换选晴空星！', '#f59e0b');
+        addNote(tPos.x, tPos.y - 26, `一般三维定位至少需要 4 颗卫星；当前已选 ${selected.length} 颗`, '#fbbf24');
+        return;
+      }
+      const usable = selected.filter(
+        (s) => !s.terrainBlocked && !(levelIndex === 1 && multipathFilterEnabled && s.multipath)
+      );
+      if (usable.length < 4) {
+        host.audio.playWarning();
+        const issue = selected.some((s) => s.terrainBlocked) ? '地形遮挡' : '异常观测筛查';
+        addNote(tPos.x, tPos.y - 26, `${issue}后只剩 ${usable.length} 颗可用星；补选晴空卫星或换路线`, '#f59e0b');
+        return;
+      }
+      if (!rapidL3 && selected.some((s) => s.multipath && !(levelIndex === 1 && multipathFilterEnabled))) {
+        host.audio.playWarning();
+        addNote(tPos.x, tPos.y - 26, '存在高楼多径观测；启用筛查或改选无遮挡卫星', '#f59e0b');
         pushThrottledToast(
           'mp-warn',
-          '高楼反射的卫星信号会拉偏测距圆弧！点击取消带琥珀折线的低仰角星，改选高仰角无遮挡卫星。',
+          '多径会拉偏测距观测。可以逐颗取消异常星，或启用筛查并确认仍有至少 4 颗可用星。',
           'caution',
           '城市多径原理',
           10
         );
         return;
       }
-      if (selected.some((s) => s.ionoAffected) && !dualFreqEnabled) {
+      if (!rapidL3 && selected.some((s) => s.ionoAffected) && !dualFreqEnabled) {
         host.audio.playWarning();
-        addNote(tPos.x, tPos.y - 26, '受电离层延迟影响，按 Q 开启双频校正 (B1C+B2a)！', '#f59e0b');
+        addNote(tPos.x, tPos.y - 26, '观测穿过电离层扰动区；可按 Q 启用双频组合减弱一阶延迟', '#f59e0b');
         return;
       }
-      if (computedGdop > cfg.gdopLimit) {
+      if (computedGeometryScore > cfg.geometryScoreLimit) {
         host.audio.playWarning();
-        addNote(tPos.x, tPos.y - 26, `卫星太集中 (GDOP ${computedGdop})，请拉开三颗星夹角！`, '#fbbf24');
+        addNote(tPos.x, tPos.y - 26, `卫星几何分布不佳 (${computedGeometryScore})；更换星组或等待构型变化`, '#fbbf24');
         return;
       }
-      if (computedErrorMeters > cfg.lockToleranceMeters) {
+      const acceptableError = rapidL3 ? 18 : cfg.lockToleranceMeters;
+      if (computedErrorMeters > acceptableError) {
         host.audio.playWarning();
         const hint =
           activeTarget.initialClockBiasNs + userClockOffsetNs > 0
@@ -613,24 +691,54 @@ export const eclssGame: GameModule = {
         return;
       }
 
-      // SUCCESSFUL PRECISION GNSS FIX!
+      if (levelIndex === 2 && captureMode === 'precision') {
+        precisionCaptureActive = true;
+        precisionCaptureProgress = 0;
+        host.audio.playClick();
+        addNote(tPos.x, tPos.y - 26, '精测开始：维持观测质量，累积 1.6 秒稳定样本', '#38BDF8');
+        updateDeckButtons();
+        return;
+      }
+
+      commitFix(precisionCaptureActive);
+    }
+
+    function commitFix(isPrecision: boolean): void {
+      if (!activeTarget) return;
+      const cfg = getCfg();
+      const { width, height } = hi.getSize();
+      const mr = getMapRect(width, height);
+      const tPos = getTargetCanvasPosInto(mr, tmpTargetPos);
       fixesDone++;
       combo++;
       bestErrorMeters = Math.min(bestErrorMeters, computedErrorMeters);
-      const precisionBonus = computedErrorMeters <= 0.8 ? 140 : 80;
+      if (levelIndex === 1 && multipathFilterEnabled) {
+        for (let i = 0; i < sats.length; i++) {
+          if (sats[i].selected && sats[i].multipath) filteredObservationCount++;
+        }
+      }
+      if (levelIndex === 2) {
+        if (isPrecision) precisionFixes++;
+        else rapidFixes++;
+      }
+      const precisionBonus = isPrecision ? (computedErrorMeters <= 0.8 ? 140 : 80) : 20;
       const gain = 200 + precisionBonus + Math.round(activeTarget.patience * 3) + (combo - 1) * 35;
       score += gain;
       lockFlashTimer = 0.8;
+      precisionCaptureActive = false;
+      precisionCaptureProgress = 0;
 
       host.audio.playLock();
       particles.burst(tPos.x, tPos.y, 20, '#22c55e', 110, 0.55);
       addNote(
         tPos.x,
         tPos.y - 30,
-        computedErrorMeters <= 0.8
-          ? `厘米级锁定 ${computedErrorMeters.toFixed(2)}m · +${gain}`
-          : `精准锁定 ${computedErrorMeters.toFixed(2)}m · +${gain}`,
-        '#4ade80'
+        isPrecision
+          ? `稳定精测 ${computedErrorMeters.toFixed(2)}m · +${gain}`
+          : levelIndex === 2
+          ? `快速交付 ${computedErrorMeters.toFixed(1)}m（低精度）· +${gain}`
+          : `定位交付 ${computedErrorMeters.toFixed(2)}m · +${gain}`,
+        isPrecision ? '#4ade80' : '#38BDF8'
       );
 
       if (fixesDone >= cfg.targetFixes) {
@@ -647,7 +755,7 @@ export const eclssGame: GameModule = {
       let stars: 0 | 1 | 2 | 3 = 0;
       if (won) {
         score += Math.round(timeLeft * 6);
-        if (missedFixes === 0 && bestErrorMeters <= 1.2) {
+        if (missedFixes === 0 && bestErrorMeters <= 1.2 && (levelIndex !== 2 || precisionFixes === fixesDone)) {
           stars = 3;
         } else if (missedFixes <= 1) {
           stars = 2;
@@ -658,30 +766,30 @@ export const eclssGame: GameModule = {
 
       const cards = [
         {
-          title: '三球交会与 GDOP：为什么至少需要 3–4 颗卫星？',
+          title: '卫星几何与接收机钟差：为什么一般需要至少 4 颗？',
           gameAction:
-            '你挑选了在天空均匀张开的 3 颗北斗卫星构建低 GDOP 三角构型，并调节钟差让三条测距圆弧严丝合缝交于目标点。',
+            '你根据可用卫星和空间分布调整观测组合，并校准教学模型中的接收机钟差，完成搜救区域定位。',
           realStationFact:
-            '每颗导航卫星播发精确时刻与轨道坐标，接收机通过信号飞行时间乘光速算出距离（画出一个球面）。3 颗卫星确定三维位置，第 4 颗卫星用来解算并消除手机石英钟的纳秒级偏差。',
-          realData: '北斗三号星座 30 颗在轨组网 ｜ 亚太区可见星常年 ≥ 12 颗，GDOP < 2.0',
+            '一般三维伪距定位要同时估计接收机的三维坐标和接收机钟差，因此至少需要 4 颗卫星的观测。实际解算还会受到卫星几何、遮挡、多径和大气延迟等影响。',
+          realData: '本关的轨迹、误差和几何评分均为教学模拟，不代表实时北斗星历或服务精度。',
           codexId: 'gnss-trilateration',
         },
         {
-          title: '一微秒差三百米：星载原子钟与相对论校正',
+          title: '城市峡谷：多径与异常观测筛查',
           gameAction:
-            '你通过微调纳秒级钟差把原本张开的测距误差三角精准收拢到亚米级，成功为城市峡谷里的车辆和无人机上报精确坐标。',
+            '你在移动目标周围比较观测质量，并通过筛查或重新选星降低反射信号对位置估计的影响。',
           realStationFact:
-            '电磁波每秒传播约 30 万公里，时间差 1 纳秒对应距离误差 0.3 米！北斗卫星搭载氢/铷原子钟并实时补偿狭义与广义相对论每天约 38 微秒的时钟漂移，确保手机导航精准到车道。',
-          realData: '光速 c ≈ 0.3 m/ns ｜ 北斗星载原子钟天稳定度达 10⁻¹⁴ 量级',
+            '反射路径比直达路径更长，会造成伪距偏差。双频组合针对的是一阶电离层延迟，不能消除建筑物反射；筛除可疑观测也需要确认剩余观测数量和几何仍足以定位。',
+          realData: '本关的“异常观测筛查”是简化教学机制，不是完整接收机完整性监测算法。',
           codexId: 'gnss-atomic-clock',
         },
         {
-          title: '高楼多径反射与双频电离层消除（B1C + B2a）',
+          title: '双频组合与稳定观测：速度和质量的取舍',
           gameAction:
-            '你果断剔除了被高楼反射产生折线虚影的低仰角卫星，并开启 B1C+B2a 双频校正消除了电离层延迟，达成厘米级精准定位。',
+            '你在港区目标间选择快速坐标交付或保持观测质量进行稳定精测，并在电离层扰动时使用双频组合。',
           realStationFact:
-            '在高楼林立的城区，低仰角卫星信号经玻璃幕墙反射后路径变长（多径误差），这就是手机导航偶尔漂到马路对面的原因；而双频接收机利用不同频率在电离层中延迟不同的特性，可将电离层误差几乎完全抵消！',
-          realData: '北斗三号公开服务双频 B1C (1575.42 MHz) + B2a (1176.45 MHz) ｜ 消除 >95% 电离层误差',
+            '双频观测可以构造消除一阶电离层项的组合，但不能消除多径、遮挡或所有大气误差。游戏里的稳定观测累计时间是教学抽象，不代表 RTK 或厘米级解算。',
+          realData: 'B1C + B2a 在此作为教学型双频组合示例；精度数字和采样窗口均为游戏参数。',
           codexId: 'gnss-multipath',
         },
       ];
@@ -692,28 +800,45 @@ export const eclssGame: GameModule = {
         stars,
         score,
         summary: won
-          ? `完成「${META.levels[levelIndex].name}」高精度时空定位！成功锁定 ${fixesDone}/${cfg.targetFixes} 个目标，最佳定位误差仅 ${bestErrorMeters.toFixed(2)} m。`
-          : reason ?? `定位窗口超时：已完成 ${fixesDone}/${cfg.targetFixes} 个目标，选好三角分布卫星后快速收拢钟差即可秒锁！`,
+          ? levelIndex === 2
+            ? `完成「${META.levels[levelIndex].name}」定位任务：交付 ${fixesDone}/${cfg.targetFixes} 个目标，其中稳定精测 ${precisionFixes} 次、快速巡测 ${rapidFixes} 次；最低模拟误差 ${bestErrorMeters.toFixed(2)} m。`
+            : `完成「${META.levels[levelIndex].name}」定位任务：成功交付 ${fixesDone}/${cfg.targetFixes} 个目标，最低模拟误差 ${bestErrorMeters.toFixed(2)} m。`
+          : reason ?? `定位窗口结束：已交付 ${fixesDone}/${cfg.targetFixes} 个目标。检查可用卫星数、几何分布与观测质量后再提交。`,
         metrics: [
           {
-            label: '完成精确定位',
+            label: '完成坐标交付',
             value: `${fixesDone} / ${cfg.targetFixes} 个`,
             status: won ? 'nominal' : 'caution',
           },
           {
-            label: '最佳定位精度',
+            label: '最低模拟误差',
             value: bestErrorMeters < 50 ? `${bestErrorMeters.toFixed(2)} m` : '—',
             status: bestErrorMeters <= 1.2 ? 'nominal' : 'info',
           },
           {
-            label: '当前卫星构型 GDOP',
-            value: computedGdop < 9 ? computedGdop.toFixed(2) : '—',
-            status: computedGdop <= cfg.gdopLimit ? 'nominal' : 'caution',
+            label: '卫星几何分布评分',
+            value: computedGeometryScore < 9 ? computedGeometryScore.toFixed(2) : '—',
+            status: computedGeometryScore <= cfg.geometryScoreLimit ? 'nominal' : 'caution',
           },
           {
             label: '超时失联目标',
             value: `${missedFixes} 次`,
             status: missedFixes === 0 ? 'nominal' : 'caution',
+          },
+          {
+            label: levelIndex === 1 ? '筛除多径观测' : levelIndex === 0 ? '采用开阔山脊路线' : '稳定精测交付',
+            value:
+              levelIndex === 1
+                ? `${filteredObservationCount} 次`
+                : levelIndex === 0
+                ? `${ridgeRoutesUsed} 次`
+                : `${precisionFixes} / ${fixesDone} 次`,
+            status:
+              levelIndex === 2 && precisionFixes < fixesDone
+                ? 'caution'
+                : levelIndex === 1 && filteredObservationCount > 0
+                ? 'nominal'
+                : 'info',
           },
         ],
         scienceCard: cards[levelIndex] ?? cards[0],
@@ -747,8 +872,8 @@ export const eclssGame: GameModule = {
       btnDualFreq = document.createElement('button');
       btnDualFreq.type = 'button';
       btnDualFreq.className = 'deck-ctrl-btn';
-      btnDualFreq.textContent = '双频消电离层 Q';
-      btnDualFreq.title = '开启北斗 B1C + B2a 双频校正，实时消除电离层信号延迟 (Q)';
+      btnDualFreq.textContent = '双频组合 Q';
+      btnDualFreq.title = '使用 B1C + B2a 教学型双频组合，减弱一阶电离层延迟；不消除多径 (Q)';
       btnDualFreq.style.display = cfg.hasIono ? '' : 'none';
       btnDualFreq.addEventListener('click', () => {
         dualFreqEnabled = !dualFreqEnabled;
@@ -760,7 +885,7 @@ export const eclssGame: GameModule = {
       btnLock.type = 'button';
       btnLock.className = 'deck-ctrl-btn is-gold';
       btnLock.textContent = '锁定上报坐标 Space';
-      btnLock.title = '误差进入绿区后按 Space 上报精确北斗坐标';
+      btnLock.title = '当可用卫星数、几何与模拟误差满足当前方案时按 Space 提交坐标';
       btnLock.addEventListener('click', () => attemptLockFix());
 
       btnClear = document.createElement('button');
@@ -773,18 +898,95 @@ export const eclssGame: GameModule = {
         host.audio.playSwitch();
       });
 
-      deck.append(btnClockMinus, btnClockPlus, btnDualFreq, btnLock, btnClear);
+      btnRoute = document.createElement('button');
+      btnRoute.type = 'button';
+      btnRoute.className = 'deck-ctrl-btn';
+      btnRoute.style.display = levelIndex === 0 ? '' : 'none';
+      btnRoute.title = '选择开阔山脊路线：减少地形遮挡，但消耗 8 秒搜救窗口';
+      btnRoute.addEventListener('click', () => {
+        if (finished || paused || routeChoiceLocked || !activeTarget) return;
+        routeMode = 'ridge';
+        routeChoiceLocked = true;
+        const { width, height } = hi.getSize();
+        const mr = getMapRect(width, height);
+        if (!activeTarget.routePenaltyPaid) {
+          activeTarget.patience = Math.max(4, activeTarget.patience - 8);
+          activeTarget.routePenaltyPaid = true;
+        }
+        ridgeRoutesUsed++;
+        addNote(mr.cx, mr.cy, '已改走山脊绕行：窗口 −8s，地形遮挡门限降低', '#38BDF8');
+        host.audio.playSwitch();
+        updateDeckButtons();
+      });
+
+      btnMultipathFilter = document.createElement('button');
+      btnMultipathFilter.type = 'button';
+      btnMultipathFilter.className = 'deck-ctrl-btn';
+      btnMultipathFilter.style.display = levelIndex === 1 ? '' : 'none';
+      btnMultipathFilter.title = '将已识别的楼宇多径观测排除在解算之外；确认剩余可用卫星不少于 4 颗';
+      btnMultipathFilter.addEventListener('click', () => {
+        multipathFilterEnabled = !multipathFilterEnabled;
+        host.audio.playSwitch();
+        updateDeckButtons();
+      });
+
+      btnCaptureMode = document.createElement('button');
+      btnCaptureMode.type = 'button';
+      btnCaptureMode.className = 'deck-ctrl-btn';
+      btnCaptureMode.style.display = levelIndex === 2 ? '' : 'none';
+      btnCaptureMode.title = '快速巡测可较快交付但误差容许更大；稳定精测须持续保持合格观测';
+      btnCaptureMode.addEventListener('click', () => {
+        if (precisionCaptureActive) {
+          precisionCaptureActive = false;
+          precisionCaptureProgress = 0;
+        }
+        captureMode = captureMode === 'rapid' ? 'precision' : 'rapid';
+        host.audio.playSwitch();
+        updateDeckButtons();
+      });
+
+      deck.append(
+        btnClockMinus,
+        btnClockPlus,
+        btnDualFreq,
+        btnLock,
+        btnClear,
+        btnRoute,
+        btnMultipathFilter,
+        btnCaptureMode
+      );
       updateDeckButtons();
     }
 
     function updateDeckButtons(): void {
       if (btnDualFreq) {
         btnDualFreq.className = dualFreqEnabled ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn';
-        btnDualFreq.textContent = dualFreqEnabled ? '双频 B1C+B2a 已启 Q' : '双频消电离层 Q';
+        btnDualFreq.textContent = dualFreqEnabled ? '双频组合已启 Q' : '双频组合 Q';
       }
       if (btnLock) {
         btnLock.className = canLockNow ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn is-gold';
-        btnLock.textContent = canLockNow ? '精度达标 · 锁定 Space' : '锁定上报坐标 Space';
+        btnLock.textContent = precisionCaptureActive
+          ? `稳定采样 ${Math.round(precisionCaptureProgress * 100)}% · Space 取消`
+          : levelIndex === 2 && captureMode === 'precision'
+          ? '开始稳定精测 Space'
+          : canLockNow
+          ? levelIndex === 2
+            ? '快速交付坐标 Space'
+            : '位置可用 · 提交 Space'
+          : '提交坐标 Space';
+      }
+      if (btnRoute) {
+        btnRoute.disabled = routeChoiceLocked;
+        btnRoute.textContent = routeChoiceLocked ? '本目标路线已锁定' : '改走山脊路线 · 窗口 −8s';
+        btnRoute.className = routeMode === 'ridge' ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn';
+      }
+      if (btnMultipathFilter) {
+        btnMultipathFilter.className = multipathFilterEnabled ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn';
+        btnMultipathFilter.textContent = multipathFilterEnabled ? '多径筛查已启用' : '启用多径筛查';
+      }
+      if (btnCaptureMode) {
+        btnCaptureMode.className = captureMode === 'precision' ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn';
+        btnCaptureMode.textContent = captureMode === 'precision' ? '方案：稳定精测' : '方案：快速巡测';
       }
     }
 
@@ -799,6 +1001,16 @@ export const eclssGame: GameModule = {
       score = 0;
       bestErrorMeters = 99;
       combo = 0;
+      precisionFixes = 0;
+      rapidFixes = 0;
+      filteredObservationCount = 0;
+      routeMode = 'valley';
+      ridgeRoutesUsed = 0;
+      routeChoiceLocked = false;
+      multipathFilterEnabled = false;
+      captureMode = 'rapid';
+      precisionCaptureActive = false;
+      precisionCaptureProgress = 0;
       dualFreqEnabled = false;
       userClockOffsetNs = 0;
       lockFlashTimer = 0;
@@ -820,21 +1032,22 @@ export const eclssGame: GameModule = {
           orbitRxFactor: highElev ? 0.43 : 0.45,
           orbitRyFactor: highElev ? 0.41 : 0.43,
           elevationDeg: highElev ? 66 + (i % 3) * 5 : 26 + (i % 3) * 7,
-          selected: levelIndex === 0 && i < 3 && i % 2 === 0 ? true : false,
+          selected: false,
           x: 0,
           y: 0,
           multipath: false,
           ionoAffected: false,
+          terrainBlocked: false,
           multipathBiasPx: 0,
           ionoBiasPx: 0,
           reflectPt: { x: 0, y: 0 },
         });
       }
-      // In L1 pre-select 2 well-spaced satellites so player immediately sees partial circles & just clicks 1 more!
-      if (levelIndex === 0 && sats.length >= 4) {
-        sats.forEach((s) => (s.selected = false));
+      // L1 pre-select three observations; players inspect the skyplot and add at least one more.
+      if (levelIndex === 0 && sats.length >= 6) {
         sats[0].selected = true;
         sats[2].selected = true;
+        sats[4].selected = true;
       }
 
       ionoFronts = cfg.hasIono
@@ -857,13 +1070,13 @@ export const eclssGame: GameModule = {
         {
           id: 'm2',
           label: '解算误差 (CEP)',
-          value: '需选 3 星',
+          value: '需 4 颗可用星',
           ratio: 0,
           status: 'info',
         },
         {
           id: 'm3',
-          label: '构型因子 GDOP',
+          label: '卫星几何分布评分',
           value: '—',
           ratio: 0,
           status: 'info',
@@ -921,9 +1134,9 @@ export const eclssGame: GameModule = {
             host.audio.playSwitch();
           } else {
             const curSel = sats.filter((s) => s.selected).length;
-            if (curSel >= 4) {
+            if (curSel >= 5) {
               host.audio.playWarning();
-              addNote(sat.x, sat.y - 24, '最多同时追踪 4 颗星，先取消一颗', '#fbbf24');
+                addNote(sat.x, sat.y - 24, '最多同时跟踪 5 颗星，请先取消一颗', '#fbbf24');
             } else {
               sat.selected = true;
               host.audio.playClick();
@@ -1091,6 +1304,18 @@ export const eclssGame: GameModule = {
       if (!prevLock && canLockNow) {
         host.audio.playBeep(960, 0.08);
       }
+      if (precisionCaptureActive) {
+        if (canLockNow) {
+          precisionCaptureProgress = Math.min(1, precisionCaptureProgress + dt / 1.6);
+          if (precisionCaptureProgress >= 1) commitFix(true);
+        } else {
+          precisionCaptureProgress = Math.max(0, precisionCaptureProgress - dt * 0.9);
+          if (precisionCaptureProgress <= 0) {
+            precisionCaptureActive = false;
+            addNote(mr.cx, mr.y + 28, '观测质量中断，稳定样本已清零；调整后可重新精测', '#f59e0b');
+          }
+        }
+      }
 
       particles.update(dt);
       for (let i = notes.length - 1; i >= 0; i--) {
@@ -1110,10 +1335,10 @@ export const eclssGame: GameModule = {
         status: fixesDone >= cfg.targetFixes ? 'nominal' : 'info',
       });
       host.hud.updateMetric('m2', {
-        value: selCnt < 3 ? `已选 ${selCnt}/3 星` : `${computedErrorMeters.toFixed(2)} m`,
-        ratio: selCnt < 3 ? selCnt / 3 : clamp(1 - computedErrorMeters / 18, 0.05, 1),
+        value: selectedScratch.length < 4 ? `可用 ${selectedScratch.length}/4 星` : `${computedErrorMeters.toFixed(2)} m · ${selectedScratch.length} 星`,
+        ratio: selectedScratch.length < 4 ? selectedScratch.length / 4 : clamp(1 - computedErrorMeters / 18, 0.05, 1),
         status:
-          selCnt < 3
+          selectedScratch.length < 4
             ? 'info'
             : canLockNow
             ? 'nominal'
@@ -1122,9 +1347,9 @@ export const eclssGame: GameModule = {
             : 'critical',
       });
       host.hud.updateMetric('m3', {
-        value: selCnt < 3 ? '—' : `${computedGdop.toFixed(2)}`,
-        ratio: selCnt < 3 ? 0 : clamp(1 - (computedGdop - 1.2) / 4, 0.08, 1),
-        status: selCnt < 3 ? 'info' : computedGdop <= cfg.gdopLimit ? 'nominal' : 'caution',
+          value: selectedScratch.length < 4 ? '—' : `${computedGeometryScore.toFixed(2)}`,
+          ratio: selectedScratch.length < 4 ? 0 : clamp(1 - (computedGeometryScore - 1.2) / 4, 0.08, 1),
+          status: selectedScratch.length < 4 ? 'info' : computedGeometryScore <= cfg.geometryScoreLimit ? 'nominal' : 'caution',
       });
       host.hud.updateMetric('m4', {
         value: `${activeTarget ? Math.ceil(activeTarget.patience) : 0}s / ${Math.ceil(timeLeft)}s`,
@@ -1223,6 +1448,40 @@ export const eclssGame: GameModule = {
           mr.y + mapH * 0.72
         );
         ctx.stroke();
+
+        if (activeTarget) {
+          const targetX = mr.x + activeTarget.nx * mr.w;
+          const targetY = mr.y + activeTarget.ny * mapH;
+          for (let routeIndex = 0; routeIndex < 2; routeIndex++) {
+            const routeKind = routeIndex === 0 ? 'valley' : 'ridge';
+            const routePoints = MOUNTAIN_ROUTES[routeKind];
+            const activeRoute = routeMode === routeKind;
+            ctx.strokeStyle = activeRoute ? '#38BDF8' : 'rgba(255, 255, 255, 0.24)';
+            ctx.fillStyle = activeRoute ? '#38BDF8' : 'rgba(255, 255, 255, 0.56)';
+            ctx.lineWidth = activeRoute ? 2 : 1;
+            ctx.setLineDash(activeRoute ? FUI_DASH_FINE : FUI_DASH_ALERT);
+            ctx.beginPath();
+            ctx.moveTo(mr.x + mr.w * 0.1, mr.y + mapH * 0.78);
+            for (let pointIndex = 0; pointIndex < routePoints.length; pointIndex++) {
+              ctx.lineTo(
+                mr.x + routePoints[pointIndex].nx * mr.w,
+                mr.y + routePoints[pointIndex].ny * mapH
+              );
+            }
+            ctx.lineTo(targetX, targetY);
+            ctx.stroke();
+            ctx.setLineDash(FUI_DASH_NONE);
+            const labelPoint = routePoints[0];
+            ctx.font = '700 10px "JetBrains Mono", "Noto Sans SC", monospace';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'bottom';
+            ctx.fillText(
+              routeKind === 'ridge' ? '山脊 · 少遮挡 / −8s' : '谷地 · 省时 / 遮挡较多',
+              mr.x + labelPoint.nx * mr.w,
+              mr.y + labelPoint.ny * mapH - 6
+            );
+          }
+        }
       } else {
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
         ctx.lineWidth = 1;
@@ -1317,7 +1576,7 @@ export const eclssGame: GameModule = {
           -14,
           148,
           labelCol,
-          dualFreqEnabled ? '双频已消除电离层延迟' : '[!] 电离层延迟区 · 按 Q 开双频',
+          dualFreqEnabled ? '双频组合：一阶电离层项已减弱' : '[!] 电离层延迟区 · 按 Q 启用双频组合',
           labelCol,
           '700 11.5px "JetBrains Mono", "Noto Sans SC", monospace'
         );
@@ -1342,35 +1601,35 @@ export const eclssGame: GameModule = {
         if (!sat.selected) continue;
         const trueDist = dist(sat.x, sat.y, tPos.x, tPos.y);
         const measuredR = Math.max(24, trueDist + clockPxOffset + sat.multipathBiasPx + sat.ionoBiasPx);
-        const hasIssue = sat.multipath || (sat.ionoAffected && !dualFreqEnabled);
+        const hasIssue = sat.terrainBlocked || sat.multipath || (sat.ionoAffected && !dualFreqEnabled);
 
-        if (sat.multipath && sat.reflectPt) {
-          ctx.strokeStyle = '#FF3B30';
+        if ((sat.multipath || sat.terrainBlocked) && sat.reflectPt) {
+          ctx.strokeStyle = sat.terrainBlocked ? '#FF9F43' : '#FF3B30';
           ctx.lineWidth = 1.3;
           ctx.setLineDash(FUI_DASH_ALERT);
           ctx.lineDashOffset = -elapsed * 26;
           ctx.beginPath();
           ctx.moveTo(sat.x, sat.y);
           ctx.lineTo(sat.reflectPt.x, sat.reflectPt.y);
-          ctx.lineTo(tPos.x, tPos.y);
+          if (sat.multipath) ctx.lineTo(tPos.x, tPos.y);
           ctx.stroke();
           ctx.setLineDash(FUI_DASH_NONE);
           ctx.lineDashOffset = 0;
 
-          ctx.fillStyle = '#FF3B30';
+          ctx.fillStyle = sat.terrainBlocked ? '#FF9F43' : '#FF3B30';
           ctx.fillRect(sat.reflectPt.x - 3, sat.reflectPt.y - 3, 6, 6);
         } else {
           const haloCol = hasIssue
-            ? 'rgba(255, 59, 48, 0.16)'
+            ? 'rgba(255, 159, 67, 0.16)'
             : canLockNow
             ? 'rgba(255, 230, 0, 0.18)'
             : 'rgba(56, 189, 248, 0.15)';
           const coreCol = hasIssue
-            ? 'rgba(255, 59, 48, 0.85)'
+            ? 'rgba(255, 159, 67, 0.85)'
             : canLockNow
             ? '#FFFFFF'
             : 'rgba(255, 255, 255, 0.72)';
-          const pulseCol = hasIssue ? '#FF3B30' : canLockNow ? '#FFE600' : '#38BDF8';
+          const pulseCol = hasIssue ? '#FF9F43' : canLockNow ? '#FFE600' : '#38BDF8';
           drawFuiBeam3Layer(
             ctx,
             sat.x,
@@ -1389,26 +1648,30 @@ export const eclssGame: GameModule = {
         }
 
         // Trilateration Ranging Circle (centered at Satellite)
-        ctx.strokeStyle = hasIssue
-          ? 'rgba(255, 59, 48, 0.82)'
-          : canLockNow
-          ? 'rgba(255, 230, 0, 0.88)'
-          : 'rgba(56, 189, 248, 0.56)';
-        ctx.lineWidth = canLockNow ? 1.8 : 1.2;
-        ctx.beginPath();
-        ctx.arc(sat.x, sat.y, measuredR, 0, Math.PI * 2);
-        ctx.stroke();
+        if (!sat.terrainBlocked) {
+          ctx.strokeStyle = hasIssue
+            ? 'rgba(255, 159, 67, 0.82)'
+            : canLockNow
+            ? 'rgba(255, 230, 0, 0.88)'
+            : 'rgba(56, 189, 248, 0.56)';
+          ctx.lineWidth = canLockNow ? 1.8 : 1.2;
+          ctx.beginPath();
+          ctx.arc(sat.x, sat.y, measuredR, 0, Math.PI * 2);
+          ctx.stroke();
+        }
 
         // Physics overlay: FUI 45° leader annotation (zero rounded box)
         if (physicsOverlay) {
           const mx = lerp(sat.x, tPos.x, 0.42);
           const my = lerp(sat.y, tPos.y, 0.42);
-          const txt = sat.multipath
-            ? '[!] 多径反射 +30m'
+          const txt = sat.terrainBlocked
+            ? '[!] 地形遮挡 · 不参与解算'
+            : sat.multipath
+            ? '[!] 多径反射（教学偏差）'
             : sat.ionoAffected && !dualFreqEnabled
-            ? '[!] 电离层延迟 +22m'
-            : `ρ ${(20200 + measuredR * 0.4).toFixed(0)} km`;
-          const col = hasIssue ? '#FF3B30' : canLockNow ? '#FFE600' : '#38BDF8';
+            ? '[!] 电离层延迟项（教学示意）'
+            : '伪距观测示意';
+          const col = hasIssue ? '#FF9F43' : canLockNow ? '#FFE600' : '#38BDF8';
           drawFuiLeader(
             ctx,
             mx,
@@ -1523,9 +1786,9 @@ export const eclssGame: GameModule = {
       for (let i = 0; i < sats.length; i++) {
         const sat = sats[i];
         const isHov = sat.id === hoveredSatId;
-        const issue = sat.selected && (sat.multipath || (sat.ionoAffected && !dualFreqEnabled));
+        const issue = sat.selected && (sat.terrainBlocked || sat.multipath || (sat.ionoAffected && !dualFreqEnabled));
         const satCol = issue
-          ? '#FF3B30'
+          ? sat.terrainBlocked ? '#FF9F43' : '#FF3B30'
           : isHov
           ? '#FFE600'
           : sat.selected
@@ -1549,7 +1812,7 @@ export const eclssGame: GameModule = {
           const sx = wIdx === 0 ? -22 : 8;
           ctx.fillStyle = '#12161E';
           ctx.fillRect(sx, -4.5, 14, 9);
-          ctx.strokeStyle = issue ? '#FF3B30' : sat.selected ? 'rgba(56, 189, 248, 0.75)' : 'rgba(255, 255, 255, 0.38)';
+          ctx.strokeStyle = issue ? sat.terrainBlocked ? '#FF9F43' : '#FF3B30' : sat.selected ? 'rgba(56, 189, 248, 0.75)' : 'rgba(255, 255, 255, 0.38)';
           ctx.lineWidth = 1;
           ctx.strokeRect(sx, -4.5, 14, 9);
         }
@@ -1561,7 +1824,7 @@ export const eclssGame: GameModule = {
         ctx.fillRect(-7, -7, 14, 14);
         ctx.strokeRect(-7, -7, 14, 14);
 
-        ctx.fillStyle = issue ? '#FF3B30' : sat.selected ? '#38BDF8' : '#E2E8F0';
+        ctx.fillStyle = issue ? sat.terrainBlocked ? '#FF9F43' : '#FF3B30' : sat.selected ? '#38BDF8' : '#E2E8F0';
         ctx.beginPath();
         ctx.arc(0, 0, 2.8, 0, Math.PI * 2);
         ctx.fill();
@@ -1578,10 +1841,10 @@ export const eclssGame: GameModule = {
           104,
           satCol,
           `${sat.label} · 仰角 ${sat.elevationDeg}°`,
-          issue ? '#FF3B30' : '#FFFFFF',
+          issue ? (sat.terrainBlocked ? '#FF9F43' : '#FF3B30') : '#FFFFFF',
           '700 11.5px "JetBrains Mono", "Noto Sans SC", monospace',
-          sat.selected ? (issue ? '信号异常' : '测距跟踪中') : undefined,
-          issue ? '#FF3B30' : '#38BDF8',
+          sat.selected ? (sat.terrainBlocked ? '地形遮挡' : issue ? '信号质量待处理' : '测距跟踪中') : undefined,
+          issue ? (sat.terrainBlocked ? '#FF9F43' : '#FF3B30') : '#38BDF8',
           '500 10px "JetBrains Mono", "Noto Sans SC", monospace'
         );
 
@@ -1595,7 +1858,7 @@ export const eclssGame: GameModule = {
       ctx.font = '600 12px "JetBrains Mono", "Noto Sans SC", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'bottom';
-      ctx.fillText('北斗三号 MEO/IGSO 星空图 · 39.92°N 116.40°E', mr.cx, mr.y - 8);
+      ctx.fillText('北斗导航教学星空图 · 卫星轨迹与目标区均为模拟示意', mr.cx, mr.y - 8);
 
       // ---- Precision Nanosecond Clock-Bias Vernier Calibration Bar ----
       ctx.fillStyle = 'rgba(9, 11, 14, 0.78)';
@@ -1636,7 +1899,7 @@ export const eclssGame: GameModule = {
       ctx.font = '600 12px "JetBrains Mono", "Noto Sans SC", monospace';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      ctx.fillText('原子钟纳秒校准（拖动 / 滚轮 / A·D）', mr.vernierX + 12, mr.vernierY + 6);
+      ctx.fillText('接收机钟差教学调节（拖动 / 滚轮 / A·D）', mr.vernierX + 12, mr.vernierY + 6);
 
       ctx.textAlign = 'right';
       ctx.fillStyle = canLockNow ? '#FFE600' : '#FFFFFF';

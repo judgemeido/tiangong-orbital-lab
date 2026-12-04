@@ -28,6 +28,40 @@ import { isLowPerf } from '../../core/perf-profile';
 
 type NodeKind = 'tiangong' | 'relay' | 'ground';
 type GroundIconKind = 'dish' | 'ship' | 'plane' | 'polar';
+type ServiceClass = 'critical' | 'urgent' | 'bulk';
+
+interface Demand {
+  title: string;
+  totalGb: number;
+  doneGb: number;
+  /** Remaining game-time to the service target; missing it never deletes cached data. */
+  patience: number;
+  maxPatience: number;
+  currentlyFlowing: boolean;
+  serviceClass: ServiceClass;
+  priority: number;
+  minimumRateGbps: number;
+  desiredRateGbps: number;
+  allocatedGbps: number;
+  deadlineMissed: boolean;
+  wasInterrupted: boolean;
+}
+
+interface ServiceProfile {
+  serviceClass: ServiceClass;
+  priority: number;
+  minimumRateGbps: number;
+  desiredRateGbps: number;
+  totalGb: number;
+  deadlineFactor: number;
+}
+
+interface FlowRoute {
+  node: NetNode;
+  demand: Demand;
+  links: OpticalLink[];
+  nodes: string[];
+}
 
 interface NetNode {
   id: string;
@@ -47,16 +81,9 @@ interface NetNode {
   groundMoveSpeed?: number; // e.g., airliner / ship patrolling its own sector
   missions?: string[];
   maxPorts: number;
+  maxThroughputGbps: number;
   // Active transmission demand on ground terminals
-  demand: {
-    title: string;
-    totalGb: number;
-    doneGb: number;
-    patience: number;
-    maxPatience: number;
-    hadLink: boolean;
-    dropGrace: number; // seconds since last good link for seamless handover credit
-  } | null;
+  demand: Demand | null;
   demandCooldown: number;
   completedFlash: number;
   pulsePhase: number;
@@ -71,6 +98,7 @@ interface OpticalLink {
   blockedByCloud: boolean;
   blockedByRange: boolean;
   activeFlow: boolean; // part of a live path from Tiangong to an active ground demand
+  capacityGbps: number;
   throughputGbps: number;
   packetPhase: number;
   createdAt: number;
@@ -108,6 +136,10 @@ interface LevelConfig {
   solarTurbulence: boolean;
   tiangongPorts: number;
   relayPorts: number;
+  tiangongCapacityGbps: number;
+  relayCapacityGbps: number;
+  groundCapacityGbps: number;
+  cacheCapacityGb: number;
   groundPool: {
     id: string;
     label: string;
@@ -122,7 +154,7 @@ interface LevelConfig {
 const LEVEL_CONFIGS: LevelConfig[] = [
   {
     targetGb: 14,
-    timeLimit: 110,
+    timeLimit: 150,
     relayCount: 3,
     maxConcurrentDemands: 1,
     demandPatience: 42,
@@ -131,6 +163,10 @@ const LEVEL_CONFIGS: LevelConfig[] = [
     solarTurbulence: false,
     tiangongPorts: 2,
     relayPorts: 3,
+    tiangongCapacityGbps: 10,
+    relayCapacityGbps: 8,
+    groundCapacityGbps: 8,
+    cacheCapacityGb: 10,
     groundPool: [
       {
         id: 'g-bj',
@@ -160,7 +196,7 @@ const LEVEL_CONFIGS: LevelConfig[] = [
   },
   {
     targetGb: 26,
-    timeLimit: 125,
+    timeLimit: 190,
     relayCount: 4,
     maxConcurrentDemands: 2,
     demandPatience: 36,
@@ -169,6 +205,10 @@ const LEVEL_CONFIGS: LevelConfig[] = [
     solarTurbulence: false,
     tiangongPorts: 3,
     relayPorts: 3,
+    tiangongCapacityGbps: 10,
+    relayCapacityGbps: 8,
+    groundCapacityGbps: 8,
+    cacheCapacityGb: 18,
     groundPool: [
       {
         id: 'g-bj',
@@ -208,7 +248,7 @@ const LEVEL_CONFIGS: LevelConfig[] = [
   },
   {
     targetGb: 40,
-    timeLimit: 135,
+    timeLimit: 230,
     relayCount: 5,
     maxConcurrentDemands: 3,
     demandPatience: 33,
@@ -217,6 +257,10 @@ const LEVEL_CONFIGS: LevelConfig[] = [
     solarTurbulence: true,
     tiangongPorts: 3,
     relayPorts: 3,
+    tiangongCapacityGbps: 12,
+    relayCapacityGbps: 9,
+    groundCapacityGbps: 8,
+    cacheCapacityGb: 22,
     groundPool: [
       {
         id: 'g-bj',
@@ -264,6 +308,33 @@ const LEVEL_CONFIGS: LevelConfig[] = [
   },
 ];
 
+const SERVICE_PROFILES: ServiceProfile[] = [
+  {
+    serviceClass: 'critical',
+    priority: 3,
+    minimumRateGbps: 2.2,
+    desiredRateGbps: 4.5,
+    totalGb: 3.2,
+    deadlineFactor: 0.36,
+  },
+  {
+    serviceClass: 'urgent',
+    priority: 2,
+    minimumRateGbps: 1.4,
+    desiredRateGbps: 3.5,
+    totalGb: 4.8,
+    deadlineFactor: 0.52,
+  },
+  {
+    serviceClass: 'bulk',
+    priority: 1,
+    minimumRateGbps: 0,
+    desiredRateGbps: 6,
+    totalGb: 7,
+    deadlineFactor: 0.8,
+  },
+];
+
 const META: GameMeta = {
   id: 'zero-g-lab',
   number: '08',
@@ -272,43 +343,43 @@ const META: GameMeta = {
   enTitle: 'ORBITAL LASER RELAY',
   moduleName: '梦天激光通信载荷',
   genre: '星地光路实时调度',
-  tagline: '拖拽多跳激光绕云切星，保障 10 Gbps 天地高速不断网',
+  tagline: '规划共享容量与业务优先级，局部切换光/RF，并用缓存跨越链路窗口',
   accent: '#38BDF8',
   hubAnchor: { x: 0.72, y: 0.52 },
   briefingSteps: [
     {
-      title: '拖拽拉出多跳激光链路',
-      desc: '鼠标从「天宫主站」拖向轨道「中继卫星」，再连向有传输任务的地面站/航班/测控船（也可依次点击两节点连线），点亮 10 Gbps 高速激光束。',
+      title: '搭建可用的多跳路由',
+      desc: '拖拽或依次点击节点建立链路。每条边和中继节点都有共享容量；多条业务经过同一瓶颈时会争用它，不会复制带宽。',
     },
     {
-      title: '绕云跳星 · 无缝热切换',
-      desc: '雷暴云会阻断激光！在云团切入光束或卫星飞远前，把光路改接到相邻晴空中继星，不断流触发「热切换连击」加分；点击已有光束中段或右键可秒断腾出端口。',
+      title: '按优先级与截止时间调度',
+      desc: '关键遥测、应急视频和批量文件共享链路。选中地面光链路后可局部改用 RF；光链路被云遮时，数据保留在源端缓存，恢复路由后自动续传。',
     },
     {
-      title: '微波穿云 & 自适应光学',
-      desc: '整片厚云堵死激光时按 Space 启用「微波穿云通道」全天候保底；按 Q 启动「自适应光学稳像」消除大气湍流，瞬间 2× 超频至 20 Gbps！',
+      title: '窗口切换与局部恢复',
+      desc: '卫星出视距或大气湍流会改变链路容量。提前补建替代路由；RF 可作为较低速备援但也会受天气影响。AO 只稳定选中的地面光学终端，不穿透云层。',
     },
   ],
   controlsHint:
-    '拖拽或点击节点建立多跳激光链 · 点光束/右键断开 ｜ Space 微波穿云 · Q 自适应光学 2× · A 清理受阻链路 · X 重置全网',
+    '拖拽/点击节点建链 · 点击链路选中 ｜ P 轮换选中业务优先级 · Space 切换选中地面链路光/RF · Delete 断开链路 · Q 湍流时稳定选中地面光链路 · A 清理失效链路 · X 重建网络',
   levels: [
     {
       index: 0,
       name: '首次星地激光直连',
-      subtitle: '多跳绕云与高速光路建立',
-      objective: '拖拽建立 天宫 → 中继星 → 地面站 激光链路，绕开雷暴云累计传完 14 GB 高清回传数据',
+      subtitle: '建路、窗口与缓存续传',
+      objective: '搭建 天宫 → 中继星 → 地面站 路由；在云遮/窗口变化时保留并恢复缓存，按时完成 14 GB 数据交付',
     },
     {
       index: 1,
       name: '越洋多跳与热切换',
-      subtitle: '并发双路业务与无缝切星',
-      objective: '同时保障民航 Wi-Fi、远望号船与科考站等双路业务，动态绕云切星累计传完 26 GB',
+      subtitle: '并发优先级与共享瓶颈',
+      objective: '并发调度关键遥测、应急视频与批量文件；在共享容量上权衡优先级、截止时间和局部 RF 备援，交付 26 GB',
     },
     {
       index: 2,
       name: '全天候天地融合网',
-      subtitle: '雷暴带穿云微波与自适应光学稳像',
-      objective: '抵御太阳耀斑大气湍流与大范围雷暴带，组合多跳激光、微波穿云与 AO 超频传完 40 GB',
+      subtitle: '三路竞争、天气取舍与恢复',
+      objective: '在多跳路由、地面站窗口、云遮与湍流变化下调度三类业务；恢复缓存续传并交付 40 GB',
     },
   ],
   codexIds: ['lasercom-bandwidth', 'lasercom-cloud-rf', 'lasercom-handover-ao'],
@@ -473,15 +544,19 @@ export const zeroGLabGame: GameModule = {
     let transferredGb = 0;
     let completedJobs = 0;
     let droppedJobs = 0;
-    let handovers = 0;
-    let combo = 0;
-    let bestCombo = 0;
+    let serviceResumptions = 0;
+    let rfSwitches = 0;
+    let nextMissionSequence = 0;
+    let cachePeakGb = 0;
+    let cachedGb = 0;
     let peakGbps = 0;
     let currentTotalGbps = 0;
     let score = 0;
 
-    let rfMode = false; // Space: All-weather RF Microwave Backup (pierces clouds at 3.4 Gbps)
-    let aoTimer = 0; // Q: Adaptive Optics wavefront lock (2x laser speed + turbulence immune)
+    let selectedLinkId: number | null = null;
+    let selectedDemandNodeId: string | null = null;
+    let aoLinkId: number | null = null;
+    let aoTimer = 0; // AO is scoped to the selected ground optical terminal link.
     let aoCooldown = 0;
     let turbulenceActive = false;
     let turbulenceTimer = 0;
@@ -505,7 +580,9 @@ export const zeroGLabGame: GameModule = {
 
     // Deck Controls
     let btnRf: HTMLButtonElement | null = null;
+    let btnPriority: HTMLButtonElement | null = null;
     let btnAo: HTMLButtonElement | null = null;
+    let btnRemoveSelected: HTMLButtonElement | null = null;
     let btnPrune: HTMLButtonElement | null = null;
     let btnResetNet: HTMLButtonElement | null = null;
 
@@ -555,6 +632,9 @@ export const zeroGLabGame: GameModule = {
     const parentLinkScratch = new Map<string, OpticalLink>();
     const parentNodeScratch = new Map<string, string>();
     const unvisitedScratch = new Set<string>();
+    const residualLinkScratch = new Map<number, number>();
+    const residualNodeScratch = new Map<string, number>();
+    const demandNodesScratch: NetNode[] = [];
 
     // Offscreen pre-baked Earth limb & tight atmosphere cache (regenerated only on resize)
     let earthCacheCanvas: HTMLCanvasElement | null = null;
@@ -653,6 +733,124 @@ export const zeroGLabGame: GameModule = {
       return c;
     }
 
+    function isGroundLink(a: NetNode | undefined, b: NetNode | undefined): boolean {
+      return Boolean(a && b && (a.kind === 'ground' || b.kind === 'ground'));
+    }
+
+    function canUseRf(link: OpticalLink): boolean {
+      return isGroundLink(getNode(link.a), getNode(link.b));
+    }
+
+    function remainingRouteCapacity(route: FlowRoute): number {
+      let remaining = Infinity;
+      for (let i = 0; i < route.links.length; i++) {
+        remaining = Math.min(remaining, residualLinkScratch.get(route.links[i].id) ?? 0);
+      }
+      for (let i = 0; i < route.nodes.length; i++) {
+        remaining = Math.min(remaining, residualNodeScratch.get(route.nodes[i]) ?? 0);
+      }
+      return Number.isFinite(remaining) ? Math.max(0, remaining) : 0;
+    }
+
+    function findWidestRoute(destination: NetNode): FlowRoute | null {
+      bestRateScratch.clear();
+      parentLinkScratch.clear();
+      parentNodeScratch.clear();
+      unvisitedScratch.clear();
+      bestRateScratch.set('tiangong', residualNodeScratch.get('tiangong') ?? 0);
+      for (let i = 0; i < nodes.length; i++) unvisitedScratch.add(nodes[i].id);
+
+      while (unvisitedScratch.size > 0) {
+        let current: string | null = null;
+        let currentBest = 0;
+        for (const id of unvisitedScratch) {
+          const rate = bestRateScratch.get(id) ?? 0;
+          if (rate > currentBest) {
+            currentBest = rate;
+            current = id;
+          }
+        }
+        if (!current || currentBest <= 0) break;
+        if (current === destination.id) break;
+        unvisitedScratch.delete(current);
+
+        const edges = adjScratch.get(current);
+        if (!edges) continue;
+        for (let i = 0; i < edges.length; i++) {
+          const edge = edges[i];
+          const next = edge.a === current ? edge.b : edge.a;
+          if (!unvisitedScratch.has(next)) continue;
+          const edgeRemaining = residualLinkScratch.get(edge.id) ?? 0;
+          const nodeRemaining = residualNodeScratch.get(next) ?? 0;
+          const candidate = Math.min(currentBest, edgeRemaining, nodeRemaining);
+          if (candidate > (bestRateScratch.get(next) ?? 0)) {
+            bestRateScratch.set(next, candidate);
+            parentLinkScratch.set(next, edge);
+            parentNodeScratch.set(next, current);
+          }
+        }
+      }
+
+      if ((bestRateScratch.get(destination.id) ?? 0) <= 0) return null;
+      const route: FlowRoute = { node: destination, demand: destination.demand!, links: [], nodes: [] };
+      let trace: string | undefined = destination.id;
+      let guard = 0;
+      while (trace && guard++ <= nodes.length) {
+        route.nodes.push(trace);
+        if (trace === 'tiangong') break;
+        const parentLink = parentLinkScratch.get(trace);
+        const parentNode = parentNodeScratch.get(trace);
+        if (!parentLink || !parentNode) return null;
+        route.links.push(parentLink);
+        trace = parentNode;
+      }
+      if (route.nodes[route.nodes.length - 1] !== 'tiangong') return null;
+      route.nodes.reverse();
+      route.links.reverse();
+      return route;
+    }
+
+    function reserveFlow(route: FlowRoute, rateGbps: number): void {
+      if (rateGbps <= 0) return;
+      for (let i = 0; i < route.links.length; i++) {
+        const link = route.links[i];
+        residualLinkScratch.set(link.id, Math.max(0, (residualLinkScratch.get(link.id) ?? 0) - rateGbps));
+        link.throughputGbps += rateGbps;
+        link.activeFlow = true;
+      }
+      for (let i = 0; i < route.nodes.length; i++) {
+        const id = route.nodes[i];
+        residualNodeScratch.set(id, Math.max(0, (residualNodeScratch.get(id) ?? 0) - rateGbps));
+      }
+      route.demand.allocatedGbps += rateGbps;
+    }
+
+    function routeRank(demand: Demand): number {
+      return demand.deadlineMissed ? Math.max(1, demand.priority - 1) : demand.priority;
+    }
+
+    function cycleSelectedDemandPriority(): void {
+      if (finished || paused) return;
+      const node = selectedDemandNodeId ? getNode(selectedDemandNodeId) : undefined;
+      if (!node?.demand) {
+        addTag(pointerX, pointerY, '先点选一个地面业务，再调整优先级', '#FFE600');
+        host.audio.playWarning();
+        return;
+      }
+      node.demand.priority = node.demand.priority >= 3 ? 1 : node.demand.priority + 1;
+      const priority = node.demand.priority;
+      addTag(node.x, node.y - 34, `${node.demand.title} 调度优先级 → P${priority}`, '#FFE600');
+      pushThrottledToast(
+        'priority-change',
+        `已将「${node.demand.title}」调度优先级设为 P${priority}。下一仿真步先保障更高优先级的最低速率，再分配剩余共享容量。`,
+        'info',
+        '业务优先级调度',
+        0.4
+      );
+      host.audio.playSwitch();
+      updateDeckButtons();
+    }
+
     function addTag(x: number, y: number, text: string, color: string): void {
       tags.push({ x, y, vy: -30, text, color, life: 1.25, maxLife: 1.25 });
     }
@@ -711,46 +909,32 @@ export const zeroGLabGame: GameModule = {
 
       const { width, height } = hi.getSize();
       const g = getGeom(width, height);
-      const cloudBlocked = evaluateSegmentOcclusion(g, a.x, a.y, b.x, b.y);
-
-      // Seamless Handover check: if connecting a clear route to a ground station that already had a degraded/recent link!
-      const groundNode = a.kind === 'ground' ? a : b.kind === 'ground' ? b : null;
-      const isHandover = Boolean(
-        groundNode?.demand &&
-          groundNode.demand.hadLink &&
-          groundNode.demand.dropGrace < 1.8 &&
-          !cloudBlocked
-      );
+      const cloudBlocked =
+        isGroundLink(a, b) && evaluateSegmentOcclusion(g, a.x, a.y, b.x, b.y);
 
       links.push({
         id: nextLinkId++,
         a: a.id,
         b: b.id,
-        mode: rfMode ? 'rf' : 'laser',
-        quality: cloudBlocked && !rfMode ? 0.15 : 1,
+        mode: 'laser',
+        quality: cloudBlocked ? 0 : 1,
         blockedByCloud: cloudBlocked,
         blockedByRange: false,
         activeFlow: false,
+        capacityGbps: 0,
         throughputGbps: 0,
         packetPhase: Math.random(),
         createdAt: elapsed,
       });
 
       host.audio.playLock();
-      particles.burst(b.x, b.y, 10, rfMode ? '#FFE600' : '#38BDF8', 70, 0.35);
+      particles.burst(b.x, b.y, 10, '#38BDF8', 70, 0.35);
 
-      if (isHandover && groundNode) {
-        handovers++;
-        combo++;
-        bestCombo = Math.max(bestCombo, combo);
-        score += 120 + combo * 25;
-        addTag(groundNode.x, groundNode.y - 34, `无缝热切换 ×${combo}`, '#38BDF8');
-        host.audio.playBeep(920, 0.08);
-      } else if (cloudBlocked && !rfMode) {
-        addTag((a.x + b.x) * 0.5, (a.y + b.y) * 0.5 - 12, '光束穿过雷暴云！改绕中继星或按 Space 开微波', '#FF3B30');
+      if (cloudBlocked) {
+        addTag((a.x + b.x) * 0.5, (a.y + b.y) * 0.5 - 12, '地面光段云遮衰减 · 选中该段可切 RF 或改接晴空站', '#FF3B30');
         pushThrottledToast(
           'cloud-block',
-          '激光波长极短，穿过雷暴云时会强烈散射衰减！请拖拽绕开云团连中继星，或按 Space 切换微波穿云通道。',
+          '地面光链路受云层遮挡。可只将受影响的地面段切至 RF，也可改接另一地面站；空间中继链路不会穿过这片云层。',
           'caution',
           '星地激光原理',
           12
@@ -766,6 +950,11 @@ export const zeroGLabGame: GameModule = {
       const a = getNode(l.a);
       const b = getNode(l.b);
       links.splice(idx, 1);
+      if (selectedLinkId === id) selectedLinkId = null;
+      if (aoLinkId === id) {
+        aoLinkId = null;
+        aoTimer = 0;
+      }
       host.audio.playSwitch();
       if (a && b) {
         particles.burst((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, 6, '#94a3b8', 50, 0.3);
@@ -776,6 +965,13 @@ export const zeroGLabGame: GameModule = {
       const before = links.length;
       links = links.filter((l) => !l.blockedByRange && !(l.blockedByCloud && l.mode === 'laser'));
       const removed = before - links.length;
+      if (selectedLinkId !== null && !links.some((l) => l.id === selectedLinkId)) {
+        selectedLinkId = null;
+      }
+      if (aoLinkId !== null && !links.some((l) => l.id === aoLinkId)) {
+        aoLinkId = null;
+        aoTimer = 0;
+      }
       if (removed > 0) {
         host.audio.playSwitch();
         const { width, height } = hi.getSize();
@@ -787,29 +983,38 @@ export const zeroGLabGame: GameModule = {
       }
     }
 
-    function toggleRfMode(): void {
+    function toggleSelectedLinkMode(): void {
       if (finished || paused) return;
-      rfMode = !rfMode;
-      // Switch all existing links cleanly to active mode so player sees immediate tactile response!
-      for (const l of links) {
-        l.mode = rfMode ? 'rf' : 'laser';
+      const link = links.find((candidate) => candidate.id === selectedLinkId);
+      if (!link) {
+        addTag(pointerX, pointerY, '先点选一条地面链路，再切换光/RF', '#FFE600');
+        host.audio.playWarning();
+        return;
       }
+      if (!canUseRf(link)) {
+        addTag(pointerX, pointerY, '星间链路保持光通信；仅地面段可切换 RF', '#FFE600');
+        host.audio.playWarning();
+        return;
+      }
+      link.mode = link.mode === 'laser' ? 'rf' : 'laser';
+      if (aoLinkId === link.id && link.mode === 'rf') {
+        aoLinkId = null;
+        aoTimer = 0;
+      }
+      rfSwitches++;
       host.audio.playSwitch();
-      const { width, height } = hi.getSize();
-      const g = getGeom(width, height);
-      const tg = getNode('tiangong');
       addTag(
-        g.cx,
-        (tg?.y ?? g.y + 48) + 64,
-        rfMode ? '已切至微波穿云通道 · 全天候 3.4 Gbps' : '已切回高速激光通道 · 10 Gbps',
-        rfMode ? '#FFE600' : '#38BDF8'
+        pointerX,
+        pointerY,
+        link.mode === 'rf' ? '该地面段切至 RF · 低速备援' : '该地面段切回光链路 · 高速但怕云',
+        link.mode === 'rf' ? '#FFE600' : '#38BDF8'
       );
-      if (rfMode) {
+      if (link.mode === 'rf') {
         pushThrottledToast(
           'rf-mode',
-          '微波通道已启用！微波波长远大于云滴尺寸，能穿透雷暴云保底不断网，云散后记得切回激光飙 10 Gbps！',
+          '仅选中的地面段切换为 RF。它在本教学模型中受云衰减较小、容量较低；查看链路占用后再决定是否切回光链路。',
           'info',
-          '全天候天地融合',
+          '局部链路备援',
           14
         );
       }
@@ -818,18 +1023,29 @@ export const zeroGLabGame: GameModule = {
 
     function triggerAdaptiveOptics(): void {
       if (finished || paused || aoCooldown > 0 || aoTimer > 0) return;
-      aoTimer = 4.5;
-      aoCooldown = 10.5;
+      const link = links.find((candidate) => candidate.id === selectedLinkId);
+      if (!turbulenceActive) {
+        addTag(pointerX, pointerY, '等待地面湍流事件，再启用 AO 改善选中链路', '#FFE600');
+        host.audio.playWarning();
+        return;
+      }
+      if (!link || !isGroundLink(getNode(link.a), getNode(link.b)) || link.mode !== 'laser') {
+        addTag(pointerX, pointerY, 'AO 仅作用于选中的地面光链路', '#FFE600');
+        host.audio.playWarning();
+        return;
+      }
+      aoLinkId = link.id;
+      aoTimer = 6;
+      aoCooldown = 12;
       host.audio.playLock();
-      const { width, height } = hi.getSize();
-      const g = getGeom(width, height);
-      const tg = getNode('tiangong');
-      addTag(g.cx, (tg?.y ?? g.y + 52) + 64, '自适应光学 AO 锁定 · 激光 2× 20 Gbps', '#FFE600');
-      if (tg) particles.burst(tg.x, tg.y, 18, '#FFE600', 110, 0.5);
+      const a = getNode(link.a);
+      const b = getNode(link.b);
+        addTag(((a?.x ?? pointerX) + (b?.x ?? 0)) / 2, ((a?.y ?? pointerY) + (b?.y ?? 0)) / 2, 'AO 稳定该地面光链路 · 湍流衰减减轻', '#FFE600');
+      if (a && b) particles.burst((a.x + b.x) / 2, (a.y + b.y) / 2, 12, '#FFE600', 80, 0.4);
       pushThrottledToast(
         'ao-boost',
-        '自适应光学 (AO) 通过微变形镜每秒千次校正大气湍流波前畸变，将星地激光链路瞬时推至 20 Gbps！',
-        'nominal',
+        'AO 只改善选中地面光学终端的大气湍流影响，不提升星间链路容量，也不能穿透云层。',
+        turbulenceActive ? 'nominal' : 'info',
         '自适应光学科普',
         16
       );
@@ -845,22 +1061,38 @@ export const zeroGLabGame: GameModule = {
       );
       if (candidates.length === 0) return;
 
-      const picked = candidates[Math.floor(Math.random() * candidates.length)];
-      const remainingToWin = Math.max(3.5, cfg.targetGb - transferredGb);
-      const baseSize = levelIndex === 0 ? 4.8 : levelIndex === 1 ? 6.2 : 7.4;
-      const totalGb = Math.round(Math.min(remainingToWin + 1.5, baseSize + Math.random() * 2.2) * 10) / 10;
+      const profile = SERVICE_PROFILES[nextMissionSequence % SERVICE_PROFILES.length];
+      const remainingToWin = Math.max(0, cfg.targetGb - transferredGb);
+      const availableCache = Math.max(0, cfg.cacheCapacityGb - cachedGb);
+      const totalGb = Math.min(profile.totalGb, remainingToWin, availableCache);
+      if (totalGb < 0.25) return;
+
+      const picked = candidates[nextMissionSequence % candidates.length];
       const pool = picked.missions && picked.missions.length > 0 ? picked.missions : ['星地高速回传'];
-      const title = pool[Math.floor(Math.random() * pool.length)];
+      const title = pool[nextMissionSequence % pool.length];
+      const deadline = Math.min(
+        timeLeft,
+        Math.max(cfg.demandPatience, cfg.timeLimit * profile.deadlineFactor)
+      );
 
       picked.demand = {
         title,
         totalGb,
         doneGb: 0,
-        patience: cfg.demandPatience,
-        maxPatience: cfg.demandPatience,
-        hadLink: false,
-        dropGrace: 99,
+        patience: deadline,
+        maxPatience: deadline,
+        currentlyFlowing: false,
+        serviceClass: profile.serviceClass,
+        priority: profile.priority,
+        minimumRateGbps: profile.minimumRateGbps,
+        desiredRateGbps: profile.desiredRateGbps,
+        allocatedGbps: 0,
+        deadlineMissed: false,
+        wasInterrupted: false,
       };
+      cachedGb += totalGb;
+      cachePeakGb = Math.max(cachePeakGb, cachedGb);
+      nextMissionSequence++;
       host.audio.playBeep(620, 0.07);
     }
 
@@ -871,7 +1103,7 @@ export const zeroGLabGame: GameModule = {
       let stars: 0 | 1 | 2 | 3 = 0;
       if (won) {
         score += Math.round(timeLeft * 8);
-        if (droppedJobs === 0 && (handovers >= 1 || levelIndex === 0)) {
+        if (droppedJobs === 0 && (serviceResumptions >= 1 || levelIndex === 0)) {
           stars = 3;
         } else if (droppedJobs <= 1) {
           stars = 2;
@@ -882,30 +1114,30 @@ export const zeroGLabGame: GameModule = {
 
       const scienceCards = [
         {
-          title: '星地激光通信：为什么比传统无线电快百倍？',
+          title: '星地激光通信：窄波束高速传输',
           gameAction:
-            '你从天宫主站拖拽出指向中继卫星与地面站的窄束激光链路，实现了 10 Gbps 级高清视频与实验数据实时回传。',
+            '你搭建了多跳光链路，并将多个业务放入同一容量预算；共享瓶颈会限制总有效吞吐。',
           realStationFact:
-            '传统微波载波频率在 GHz 级，而激光频率高达百 THz 级，可携带的数据带宽高出百倍且波束极窄、抗截获能力强；我国实践二十号与星地激光试验已实现 10 Gbps 乃至更高阶的星地高速光联。',
-          realData: '星地激光速率 10–100 Gbps ｜ 光束发散角仅微弧度级（百公里外光斑仅数米宽）',
+            '光通信使用窄光束，可提供高数据率，但需要精确捕获、跟踪和指向；实际速率由终端、链路距离和系统设计共同决定。',
+          realData: '本关 10 Gbps 为教学模型容量，不对应特定在役终端指标。',
           codexId: 'lasercom-bandwidth',
         },
         {
-          title: '激光怕云、微波穿云：全天候“天地融合网络”',
+          title: '云层与局部射频备援',
           gameAction:
-            '面对飘移的雷暴云团，你一边经由多颗中继星绕云跳转，一边在厚云覆盖时切换微波穿云通道保底不断网。',
+            '你只切换了受影响的地面段：光链路可提供更高模型容量，RF 备援降低云层造成的中断，但有效速率仍受天气与链路条件影响。',
           realStationFact:
-            '激光波长仅约 1.5 微米，会被云层水滴强烈散射吸收；而厘米/毫米波段微波可轻松穿透雨云。因此真实的低轨卫星互联网（如手机直连卫星与民航机载 Wi-Fi）采用“激光主干高速 + 微波全天候兜底”协同方案！',
-          realData: '1550 nm 通信激光遇厚云衰减 > 30 dB ｜ Ka/Ku 微波频段实现全天候穿透接入',
+            '云层会显著衰减地面光通信；无线电链路的天气损耗与频段、降雨和具体链路条件有关，不能概括为任何天气下都不受影响。',
+          realData: '本关 RF 云衰减系数与速率是简化玩法参数。',
           codexId: 'lasercom-cloud-rf',
         },
         {
-          title: '动态过境热切换与自适应光学（AO）波前校正',
+          title: '可见窗口与自适应光学',
           gameAction:
-            '在 7.8 km/s 高速过境与大气湍流干扰下，你提前切星完成无缝热切换，并启动自适应光学稳像将链路速率倍增至 20 Gbps。',
+            '你为将要出视距的中继补建替代路由；AO 只改善选中的地面光学链路受湍流影响的状态，不提高星间容量也不穿云。',
           realStationFact:
-            '低轨卫星每次过境仅几分钟，必须依靠精密星间/星地热切换（Handover）保持通话与直播不断线；同时地面光学望远镜内置“自适应光学变形镜”，每秒上千次微调镜面以抵消大气抖动，实现万米高空“针尖对麦芒”！',
-          realData: '低轨卫星速度 ~7.68 km/s ｜ 自适应光学闭环校正频率 > 1000 Hz',
+            '地面光通信需应对大气湍流引起的波前扰动；自适应光学通过测量并补偿波前改善光束质量。空间链路则不穿越对流层。',
+          realData: '本关窗口长度、容量和 AO 时长均为教学简化。',
           codexId: 'lasercom-handover-ao',
         },
       ];
@@ -916,8 +1148,8 @@ export const zeroGLabGame: GameModule = {
         stars,
         score,
         summary: won
-          ? `完成「${META.levels[levelIndex].name}」天地高速组网！累计稳定传输 ${transferredGb.toFixed(1)} GB，完成 ${completedJobs} 项通信任务，热切换 ${handovers} 次。`
-          : reason ?? `传输窗口结束：累计传输 ${transferredGb.toFixed(1)} / ${cfg.targetGb} GB，尝试多利用中继星绕云与 AO 稳像提速！`,
+          ? `完成「${META.levels[levelIndex].name}」数据交付：已交付 ${transferredGb.toFixed(1)} GB，完成 ${completedJobs} 项业务；截止时间错过 ${droppedJobs} 项，剩余缓存 ${cachedGb.toFixed(1)} GB。`
+          : reason ?? `通信窗口结束：已交付 ${transferredGb.toFixed(1)} / ${cfg.targetGb} GB，${cachedGb.toFixed(1)} GB 仍保留在缓存中。`,
         metrics: [
           {
             label: '累计有效传输',
@@ -925,18 +1157,18 @@ export const zeroGLabGame: GameModule = {
             status: won ? 'nominal' : 'caution',
           },
           {
-            label: '峰值链速 / 完成任务',
+            label: '峰值有效吞吐 / 完成业务',
             value: `${peakGbps.toFixed(1)} Gbps · ${completedJobs} 项`,
             status: 'nominal',
           },
           {
-            label: '无缝热切换 / 最高连击',
-            value: `${handovers} 次 · ×${bestCombo}`,
+            label: '本地 RF 备援切换 / 路由恢复',
+            value: `${rfSwitches} 次 / ${serviceResumptions} 次`,
             status: 'info',
           },
           {
-            label: '超时断线任务',
-            value: `${droppedJobs} 次`,
+            label: '错过截止 / 缓存峰值',
+            value: `${droppedJobs} 项 · ${cachePeakGb.toFixed(1)} GB`,
             status: droppedJobs === 0 ? 'nominal' : droppedJobs === 1 ? 'caution' : 'critical',
           },
         ],
@@ -948,25 +1180,53 @@ export const zeroGLabGame: GameModule = {
     function buildTactileDeck(): void {
       host.hud.clearTactileDeck();
       const deck = host.hud.getTactileDeck();
+      // The link-management surface has several touch actions; keep it compact so it
+      // does not cover the lower orbital scene or collide with the bottom-left hint.
+      deck.classList.add('hud-tactile-deck--relay08');
+      deck.closest('.hud-layer')?.classList.add('hud-layer--relay08');
+      deck.style.width = '100%';
+      deck.style.maxWidth = '540px';
+      deck.style.minWidth = '0';
+      deck.style.boxSizing = 'border-box';
+      deck.style.display = 'grid';
+      deck.style.gridTemplateColumns = 'repeat(3, minmax(0, 1fr))';
+      deck.style.gap = '6px';
 
       btnRf = document.createElement('button');
       btnRf.type = 'button';
       btnRf.className = 'deck-ctrl-btn';
-      btnRf.textContent = '微波穿云通道 Space';
-      btnRf.title = '切换激光 (10 Gbps 怕云) / 微波穿云 (3.4 Gbps 无视云层) 模式 (Space)';
-      btnRf.addEventListener('click', () => toggleRfMode());
+      btnRf.textContent = '切换光/RF Space';
+      btnRf.title = '先点击一条地面链路选中，再切换该段的光/RF模式；模式和容量只影响这一段 (Space)';
+      btnRf.addEventListener('click', () => toggleSelectedLinkMode());
+
+      btnPriority = document.createElement('button');
+      btnPriority.type = 'button';
+      btnPriority.className = 'deck-ctrl-btn';
+      btnPriority.textContent = '业务优先级 P';
+      btnPriority.title = '选中地面业务后轮换调度优先级 P1 → P2 → P3；较高优先级先获得保底速率和剩余共享容量 (P)';
+      btnPriority.addEventListener('click', () => cycleSelectedDemandPriority());
+
+      btnRemoveSelected = document.createElement('button');
+      btnRemoveSelected.type = 'button';
+      btnRemoveSelected.className = 'deck-ctrl-btn is-danger';
+      btnRemoveSelected.textContent = '断开链路 Del';
+      btnRemoveSelected.title = '断开选中的一条链路；触屏也可使用此按钮';
+      btnRemoveSelected.addEventListener('click', () => {
+        if (selectedLinkId !== null) removeLinkById(selectedLinkId);
+        updateDeckButtons();
+      });
 
       btnAo = document.createElement('button');
       btnAo.type = 'button';
       btnAo.className = 'deck-ctrl-btn is-gold';
-      btnAo.textContent = '自适应光学 2× Q';
-      btnAo.title = '启动 4.5s 自适应光学波前稳像：激光速率翻倍至 20 Gbps 且免疫大气湍流 (Q)';
+      btnAo.textContent = 'AO 稳定 Q';
+      btnAo.title = '稳定选中的地面光链路 6 秒，减轻湍流衰减；不能穿透云层或提升星间链路容量 (Q)';
       btnAo.addEventListener('click', () => triggerAdaptiveOptics());
 
       btnPrune = document.createElement('button');
       btnPrune.type = 'button';
       btnPrune.className = 'deck-ctrl-btn';
-      btnPrune.textContent = '清理受阻链路 A';
+      btnPrune.textContent = '清理失效 A';
       btnPrune.title = '一键断开所有被云层遮挡或超视距的失效链路，腾出端口 (A)';
       btnPrune.addEventListener('click', () => pruneBlockedLinks());
 
@@ -974,27 +1234,59 @@ export const zeroGLabGame: GameModule = {
       btnResetNet.type = 'button';
       btnResetNet.className = 'deck-ctrl-btn is-danger';
       btnResetNet.textContent = '重置光路 X';
+
+      for (const button of [btnPriority, btnRf, btnRemoveSelected, btnAo, btnPrune, btnResetNet]) {
+        button.style.minWidth = '0';
+        button.style.paddingInline = '6px';
+        button.style.fontSize = '10px';
+        button.style.whiteSpace = 'normal';
+        button.style.lineHeight = '1.1';
+        button.style.minHeight = '34px';
+      }
       btnResetNet.title = '断开所有当前链路重新规划网络拓扑 (X)';
       btnResetNet.addEventListener('click', () => {
         if (links.length > 0) {
           links = [];
+          selectedLinkId = null;
+          aoLinkId = null;
+          aoTimer = 0;
           host.audio.playSwitch();
+          updateDeckButtons();
         }
       });
 
-      deck.append(btnRf, btnAo, btnPrune, btnResetNet);
+      deck.append(btnPriority, btnRf, btnRemoveSelected, btnAo, btnPrune, btnResetNet);
       updateDeckButtons();
     }
 
     function updateDeckButtons(): void {
       if (btnRf) {
-        btnRf.className = rfMode ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn';
-        btnRf.textContent = rfMode ? '微波穿云中 · 切回激光 Space' : '微波穿云通道 Space';
+        const selected = links.find((link) => link.id === selectedLinkId);
+        const groundSelected = Boolean(selected && canUseRf(selected));
+        btnRf.disabled = !groundSelected;
+        btnRf.className = selected?.mode === 'rf' ? 'deck-ctrl-btn is-active' : 'deck-ctrl-btn';
+        btnRf.textContent = selected
+          ? `${selected.mode === 'rf' ? '选中段 RF' : '选中段 光'} · 切换 Space`
+          : '点选地面链路 · 切换光/RF';
+      }
+      if (btnRemoveSelected) {
+        btnRemoveSelected.disabled = selectedLinkId === null;
+      }
+      if (btnPriority) {
+        const demand = selectedDemandNodeId ? getNode(selectedDemandNodeId)?.demand : null;
+        btnPriority.disabled = !demand;
+        btnPriority.textContent = demand
+          ? `${demand.title} · P${demand.priority} → 调整优先级`
+          : '点选地面业务 · 调整优先级 P';
       }
       if (btnAo) {
-        if (aoTimer > 0) {
+        const selected = links.find((link) => link.id === selectedLinkId);
+        const validSelection = Boolean(
+          turbulenceActive && selected && selected.mode === 'laser' && isGroundLink(getNode(selected.a), getNode(selected.b))
+        );
+        if (aoTimer > 0 && aoLinkId === selectedLinkId) {
           btnAo.className = 'deck-ctrl-btn is-active';
-          btnAo.textContent = `AO 稳像中 ${aoTimer.toFixed(1)}s`;
+          btnAo.textContent = `AO 稳定中 ${aoTimer.toFixed(1)}s`;
           btnAo.disabled = true;
         } else if (aoCooldown > 0) {
           btnAo.className = 'deck-ctrl-btn';
@@ -1002,8 +1294,8 @@ export const zeroGLabGame: GameModule = {
           btnAo.disabled = true;
         } else {
           btnAo.className = 'deck-ctrl-btn is-gold';
-          btnAo.textContent = '自适应光学 2× Q';
-          btnAo.disabled = false;
+          btnAo.textContent = validSelection ? 'AO 稳定选中地面光链路 Q' : '先点选地面光链路 · AO Q';
+          btnAo.disabled = !validSelection;
         }
       }
       if (btnPrune) {
@@ -1023,16 +1315,20 @@ export const zeroGLabGame: GameModule = {
       transferredGb = 0;
       completedJobs = 0;
       droppedJobs = 0;
-      handovers = 0;
-      combo = 0;
-      bestCombo = 0;
+      serviceResumptions = 0;
+      rfSwitches = 0;
+      nextMissionSequence = 0;
+      cachePeakGb = 0;
+      cachedGb = 0;
       peakGbps = 0;
       currentTotalGbps = 0;
       score = 0;
 
-      rfMode = false;
       aoTimer = 0;
       aoCooldown = 0;
+      selectedLinkId = null;
+      selectedDemandNodeId = null;
+      aoLinkId = null;
       turbulenceActive = false;
       turbulenceTimer = 0;
       nextTurbulenceIn = 15;
@@ -1055,6 +1351,7 @@ export const zeroGLabGame: GameModule = {
           x: 0,
           y: 0,
           maxPorts: cfg.tiangongPorts,
+          maxThroughputGbps: cfg.tiangongCapacityGbps,
           demand: null,
           demandCooldown: 0,
           completedFlash: 0,
@@ -1077,6 +1374,7 @@ export const zeroGLabGame: GameModule = {
           orbitAngle: spread,
           orbitSpeed: speed,
           maxPorts: cfg.relayPorts,
+          maxThroughputGbps: cfg.relayCapacityGbps,
           demand: null,
           demandCooldown: 0,
           completedFlash: 0,
@@ -1098,6 +1396,7 @@ export const zeroGLabGame: GameModule = {
           groundMoveSpeed: gs.moveSpeed ?? 0,
           missions: gs.missions,
           maxPorts: 2,
+          maxThroughputGbps: cfg.groundCapacityGbps,
           demand: null,
           demandCooldown: 0,
           completedFlash: 0,
@@ -1147,21 +1446,21 @@ export const zeroGLabGame: GameModule = {
         },
         {
           id: 'm2',
-          label: '实时总带宽',
+          label: '共享链路有效吞吐',
           value: '0.0 Gbps',
           ratio: 0,
           status: 'info',
         },
         {
           id: 'm3',
-          label: '通道模式 / AO',
-          value: '激光 10G',
+          label: '缓存 / 截止状态',
+          value: `0.0 / ${cfg.cacheCapacityGb} GB · 待命`,
           ratio: 1,
           status: 'nominal',
         },
         {
           id: 'm4',
-          label: '热切换 / 剩余时间',
+          label: '路由恢复 / 剩余时间',
           value: `0 次 · ${Math.ceil(timeLeft)}s`,
           ratio: 1,
           status: 'nominal',
@@ -1247,10 +1546,12 @@ export const zeroGLabGame: GameModule = {
         return;
       }
 
-      // Clicking a link midpoint removes it!
+      // Select link for a local RF/AO action; touch users can use the deck buttons.
       const hitLink = findLinkAt(x, y);
       if (hitLink) {
-        removeLinkById(hitLink.id);
+        selectedLinkId = hitLink.id;
+        addTag(x, y - 10, `${hitLink.mode === 'rf' ? 'RF' : '光'}链路已选中 · ${hitLink.throughputGbps.toFixed(1)}/${hitLink.capacityGbps.toFixed(1)} Gbps`, '#FFE600');
+        updateDeckButtons();
         selectedNodeId = null;
         return;
       }
@@ -1281,6 +1582,11 @@ export const zeroGLabGame: GameModule = {
       draggingFromId = null;
       const { x, y } = getCanvasCoords(e);
       const targetNode = findNodeAt(x, y, 44);
+      const sourceNode = getNode(fromId);
+      if (sourceNode?.kind === 'ground' && sourceNode.demand) selectedDemandNodeId = sourceNode.id;
+      if (targetNode?.kind === 'ground') {
+        selectedDemandNodeId = targetNode.demand ? targetNode.id : null;
+      }
 
       if (dragMoved && targetNode && targetNode.id !== fromId) {
         addLink(fromId, targetNode.id);
@@ -1307,15 +1613,19 @@ export const zeroGLabGame: GameModule = {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (finished || paused) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (target?.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
       const k = e.key.toLowerCase();
       if (k === ' ') {
         e.preventDefault();
-        toggleRfMode();
+        toggleSelectedLinkMode();
       } else if (k === 'q') {
         e.preventDefault();
         triggerAdaptiveOptics();
+      } else if (k === 'p') {
+        e.preventDefault();
+        cycleSelectedDemandPriority();
       } else if (k === 'a') {
         e.preventDefault();
         pruneBlockedLinks();
@@ -1323,8 +1633,16 @@ export const zeroGLabGame: GameModule = {
         e.preventDefault();
         if (links.length > 0) {
           links = [];
+          selectedLinkId = null;
+          aoLinkId = null;
+          aoTimer = 0;
           host.audio.playSwitch();
+          updateDeckButtons();
         }
+      } else if (k === 'delete' || k === 'backspace') {
+        e.preventDefault();
+        if (selectedLinkId !== null) removeLinkById(selectedLinkId);
+        updateDeckButtons();
       }
     };
 
@@ -1357,7 +1675,7 @@ export const zeroGLabGame: GameModule = {
         return;
       }
 
-      // Solar Turbulence Event in Level 3
+      // A scripted atmospheric-turbulence episode affects only ground optical links.
       if (cfg.solarTurbulence) {
         if (turbulenceActive) {
           turbulenceTimer -= dt;
@@ -1373,7 +1691,7 @@ export const zeroGLabGame: GameModule = {
             host.audio.playWarning();
             pushThrottledToast(
               'solar-turb',
-              '太阳耀斑引发高层大气湍流！激光链速下降 45%，按 Q 启动「自适应光学 AO」即可完全抵消并倍速传输！',
+              '地面光学链路出现大气湍流扰动。AO 可改善选中的地面光链路；也可切站、改路或等待条件恢复。',
               'caution',
               '空间天气预警',
               10
@@ -1425,42 +1743,43 @@ export const zeroGLabGame: GameModule = {
         }
       }
 
-      // 3. Evaluate Physical Link Quality (Range, Clouds, RF vs Laser, AO Boost, Turbulence)
+      // 3. Evaluate local link capacity. AO affects only its selected ground optical segment.
       for (const l of links) {
         const a = getNode(l.a);
         const b = getNode(l.b);
         if (!a || !b) continue;
         const d = dist(a.x, a.y, b.x, b.y);
         l.blockedByRange = d > g.maxLinkDist * 1.06;
-        l.blockedByCloud = evaluateSegmentOcclusion(g, a.x, a.y, b.x, b.y);
+        l.blockedByCloud = isGroundLink(a, b) && evaluateSegmentOcclusion(g, a.x, a.y, b.x, b.y);
         l.activeFlow = false;
+        l.throughputGbps = 0;
 
         if (l.blockedByRange) {
           l.quality = 0;
-          l.throughputGbps = 0;
+          l.capacityGbps = 0;
         } else if (l.mode === 'rf') {
-          // Microwave pierces clouds at steady 3.4 Gbps
-          l.quality = 0.72;
-          l.throughputGbps = 3.4;
+          // RF is a lower-capacity alternative, with a residual weather penalty.
+          l.quality = l.blockedByCloud ? 0.68 : 0.88;
+          l.capacityGbps = l.blockedByCloud ? 2.7 : 3.4;
         } else {
-          // High-speed Optical Laser (10 Gbps base, 20 Gbps under AO Boost)
-          let q = l.blockedByCloud ? 0.08 : 1.0;
-          if (turbulenceActive && aoTimer <= 0) {
-            q *= 0.55;
-          }
+          const isGroundOptical = isGroundLink(a, b);
+          let q = l.blockedByCloud ? 0 : 1.0;
+          if (isGroundOptical && turbulenceActive && (aoTimer <= 0 || aoLinkId !== l.id)) q *= 0.55;
+          if (isGroundOptical && aoTimer > 0 && aoLinkId === l.id && !l.blockedByCloud) q = 1;
           l.quality = q;
-          const baseRate = aoTimer > 0 ? 20.0 : 10.0;
-          l.throughputGbps = l.blockedByCloud ? 0.6 : baseRate * q;
+          l.capacityGbps = (isGroundOptical ? 8 : 10) * q;
         }
       }
 
-      // 4. Route Graph BFS from Tiangong to every Active Ground Demand (zero per-frame Map/Set allocation)
+      // 4. Build the live graph and initialize shared edge/node residual capacity.
       adjScratch.forEach((arr) => {
         arr.length = 0;
       });
+      residualLinkScratch.clear();
       for (let i = 0; i < links.length; i++) {
         const l = links[i];
-        if (l.throughputGbps <= 0.1) continue;
+        if (l.capacityGbps <= 0.1 || l.blockedByRange) continue;
+        residualLinkScratch.set(l.id, l.capacityGbps);
         let listA = adjScratch.get(l.a);
         if (!listA) {
           listA = [];
@@ -1475,87 +1794,97 @@ export const zeroGLabGame: GameModule = {
         listB.push(l);
       }
 
-      // Dijkstra-like widest-path routing from 'tiangong' to all reachable nodes!
-      bestRateScratch.clear();
-      parentLinkScratch.clear();
-      parentNodeScratch.clear();
-      unvisitedScratch.clear();
-      bestRateScratch.set('tiangong', 999);
+      residualNodeScratch.clear();
       for (let i = 0; i < nodes.length; i++) {
-        unvisitedScratch.add(nodes[i].id);
+        const node = nodes[i];
+        let used = 0;
+        for (let j = 0; j < links.length; j++) {
+          const link = links[j];
+          if (link.activeFlow && (link.a === node.id || link.b === node.id)) used += link.throughputGbps;
+        }
+        residualNodeScratch.set(node.id, Math.max(0, node.maxThroughputGbps - used));
       }
 
-      while (unvisitedScratch.size > 0) {
-        let cur: string | null = null;
-        let curBest = -1;
-        for (const id of unvisitedScratch) {
-          const r = bestRateScratch.get(id) ?? 0;
-          if (r > curBest) {
-            curBest = r;
-            cur = id;
-          }
-        }
-        if (!cur || curBest <= 0) break;
-        unvisitedScratch.delete(cur);
-
-        const edges = adjScratch.get(cur);
-        if (!edges) continue;
-        for (let i = 0; i < edges.length; i++) {
-          const edge = edges[i];
-          const next = edge.a === cur ? edge.b : edge.a;
-          if (!unvisitedScratch.has(next)) continue;
-          const cand = Math.min(curBest, edge.throughputGbps) * 0.96;
-          if (cand > (bestRateScratch.get(next) ?? 0)) {
-            bestRateScratch.set(next, cand);
-            parentLinkScratch.set(next, edge);
-            parentNodeScratch.set(next, cur);
-          }
+      // 5. Allocate demand in stable priority/deadline order: minimum service first, then best effort.
+      demandNodesScratch.length = 0;
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        if (node.kind !== 'ground') continue;
+        node.demandCooldown = node.demand
+          ? node.demandCooldown
+          : Math.max(0, node.demandCooldown - dt);
+        if (node.demand) {
+          node.demand.allocatedGbps = 0;
+          demandNodesScratch.push(node);
         }
       }
+      demandNodesScratch.sort((a, b) => {
+        const da = a.demand!;
+        const db = b.demand!;
+        return routeRank(db) - routeRank(da) || da.patience - db.patience || a.id.localeCompare(b.id);
+      });
+      for (let i = 0; i < demandNodesScratch.length; i++) {
+        const node = demandNodesScratch[i];
+        const demand = node.demand!;
+        if (demand.minimumRateGbps <= 0) continue;
+        const route = findWidestRoute(node);
+        if (!route) continue;
+        const allocation = Math.min(demand.minimumRateGbps, remainingRouteCapacity(route));
+        reserveFlow(route, allocation);
+      }
+      for (let i = 0; i < demandNodesScratch.length; i++) {
+        const node = demandNodesScratch[i];
+        const demand = node.demand!;
+        const route = findWidestRoute(node);
+        if (!route) continue;
+        const allocation = Math.min(
+          Math.max(0, demand.desiredRateGbps - demand.allocatedGbps),
+          remainingRouteCapacity(route)
+        );
+        reserveFlow(route, allocation);
+      }
 
-      // 5. Stream Data to Ground Terminals along Active Paths
+      // 6. Transfer only allocated payload. 8 Gbit = 1 decimal GB; no hidden multiplier.
       currentTotalGbps = 0;
-      for (let i = 0; i < nodes.length; i++) {
-        const n = nodes[i];
-        if (n.kind !== 'ground') continue;
-        if (!n.demand) {
-          n.demandCooldown = Math.max(0, n.demandCooldown - dt);
-          continue;
-        }
-
-        const rateGbps = bestRateScratch.get(n.id) ?? 0;
-        const gbPerSec = (rateGbps / 8) * 1.15;
-
-        if (rateGbps >= 1.2) {
-          currentTotalGbps += rateGbps;
-          n.demand.hadLink = true;
-          n.demand.dropGrace = 0;
-          const deltaGb = Math.min(n.demand.totalGb - n.demand.doneGb, gbPerSec * dt);
-          n.demand.doneGb += deltaGb;
-          transferredGb += deltaGb;
-
-          // Mark edges along winning path as actively flowing!
-          let trace: string | undefined = n.id;
-          let guard = 0;
-          while (trace && trace !== 'tiangong' && guard < 10) {
-            const pl = parentLinkScratch.get(trace);
-            if (pl) pl.activeFlow = true;
-            trace = parentNodeScratch.get(trace);
-            guard++;
+      for (let i = 0; i < demandNodesScratch.length; i++) {
+        const n = demandNodesScratch[i];
+        const demand = n.demand;
+        if (!demand) continue;
+        if (!demand.deadlineMissed) {
+          demand.patience = Math.max(0, demand.patience - dt);
+          if (demand.patience <= 0) {
+            demand.deadlineMissed = true;
+            droppedJobs++;
+            addTag(n.x, n.y - 30, `${demand.title} 错过时限 · 缓存保留，可继续恢复`, '#FF3B30');
+            host.audio.playCritical();
           }
+        }
+        const wasFlowing = demand.currentlyFlowing;
+        const rateGbps = demand.allocatedGbps;
+        if (rateGbps > 0.05) {
+          demand.currentlyFlowing = true;
+          if (!wasFlowing && demand.wasInterrupted) {
+            serviceResumptions++;
+            demand.wasInterrupted = false;
+            addTag(n.x, n.y - 25, '业务恢复 · 缓存续传', '#38BDF8');
+          }
+          currentTotalGbps += rateGbps;
+          const deltaGb = Math.min(demand.totalGb - demand.doneGb, (rateGbps / 8) * dt);
+          demand.doneGb += deltaGb;
+          transferredGb += deltaGb;
+          cachedGb = Math.max(0, cachedGb - deltaGb);
 
-          if (n.demand.doneGb >= n.demand.totalGb - 0.01) {
+          if (demand.doneGb >= demand.totalGb - 0.001) {
             completedJobs++;
-            combo++;
-            bestCombo = Math.max(bestCombo, combo);
-            const bonus = Math.round(180 + (n.demand.patience / n.demand.maxPatience) * 100 + combo * 25);
+            const bonus = Math.round(120 + (demand.deadlineMissed ? 0 : (demand.patience / demand.maxPatience) * 80));
             score += bonus;
             n.completedFlash = 1.3;
-            addTag(n.x, n.y - 36, `${n.demand.title} 完成 +${bonus}`, '#38BDF8');
+            addTag(n.x, n.y - 36, `${demand.title} 交付完成 +${bonus}`, '#38BDF8');
             particles.burst(n.x, n.y, 18, '#38BDF8', 105, 0.55);
             host.audio.playLock();
             n.demand = null;
-            n.demandCooldown = 1.6;
+            if (selectedDemandNodeId === n.id) selectedDemandNodeId = null;
+            n.demandCooldown = 0.8;
 
             if (transferredGb >= cfg.targetGb - 0.01) {
               transferredGb = cfg.targetGb;
@@ -1564,16 +1893,8 @@ export const zeroGLabGame: GameModule = {
             }
           }
         } else {
-          n.demand.dropGrace += dt;
-          n.demand.patience -= dt;
-          if (n.demand.patience <= 0) {
-            droppedJobs++;
-            combo = 0;
-            addTag(n.x, n.y - 30, `${n.demand.title} 超时中断`, '#FF3B30');
-            host.audio.playCritical();
-            n.demand = null;
-            n.demandCooldown = 2.0;
-          }
+          demand.currentlyFlowing = false;
+          if (wasFlowing) demand.wasInterrupted = true;
         }
       }
 
@@ -1584,7 +1905,7 @@ export const zeroGLabGame: GameModule = {
 
       // Advance optical comet packet animation on links
       for (const l of links) {
-        const speed = l.activeFlow ? (l.mode === 'rf' ? 0.55 : aoTimer > 0 ? 1.85 : 1.15) : 0.25;
+        const speed = l.activeFlow ? (l.mode === 'rf' ? 0.55 : 1.15) : 0.25;
         l.packetPhase = (l.packetPhase + dt * speed) % 1;
       }
 
@@ -1608,12 +1929,12 @@ export const zeroGLabGame: GameModule = {
         status: currentTotalGbps >= 8 ? 'nominal' : currentTotalGbps > 0 ? 'caution' : 'info',
       });
       host.hud.updateMetric('m3', {
-        value: aoTimer > 0 ? 'AO 20G 超频' : rfMode ? '微波穿云 3.4G' : turbulenceActive ? '湍流衰减' : '激光 10G',
-        ratio: aoTimer > 0 ? aoTimer / 4.5 : rfMode ? 0.45 : turbulenceActive ? 0.5 : 1,
-        status: aoTimer > 0 ? 'nominal' : turbulenceActive ? 'caution' : rfMode ? 'caution' : 'nominal',
+        value: `${cachedGb.toFixed(1)} / ${cfg.cacheCapacityGb} GB · ${droppedJobs ? `${droppedJobs} 项逾期` : '截止正常'}`,
+        ratio: clamp(cachedGb / cfg.cacheCapacityGb, 0, 1),
+        status: droppedJobs ? 'caution' : cachedGb > cfg.cacheCapacityGb * 0.8 ? 'caution' : 'nominal',
       });
       host.hud.updateMetric('m4', {
-        value: `${handovers} 次 · ${Math.ceil(timeLeft)}s`,
+        value: `业务恢复 ${serviceResumptions} 次 · ${Math.ceil(timeLeft)}s`,
         ratio: timeLeft / cfg.timeLimit,
         status: timeLeft <= 18 ? 'critical' : timeLeft <= 35 ? 'caution' : 'nominal',
       });
@@ -1816,7 +2137,7 @@ export const zeroGLabGame: GameModule = {
       ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
       ctx.fillText('100 KM · 大气顶界', rulerX + 8, tmpPt.y);
 
-      // 4. Solar Turbulence Band (Level 3 Ionosphere Interference — zero gradient allocation)
+      // 4. Schematic atmospheric-turbulence band for the ground optical downlink.
       if (turbulenceActive) {
         const bandY = g.y + g.h * 0.36;
         ctx.fillStyle = aoTimer > 0 ? 'rgba(56, 189, 248, 0.05)' : 'rgba(255, 59, 48, 0.05)';
@@ -1839,8 +2160,8 @@ export const zeroGLabGame: GameModule = {
         ctx.textBaseline = 'bottom';
         ctx.fillText(
           aoTimer > 0
-            ? 'AO 波前锁定 // 湍流已校正 20.0 Gbps'
-            : '[!] 太阳耀斑湍流 // 按 Q 启动 AO 稳像',
+            ? `AO 已稳定选中地面段 // ${aoTimer.toFixed(1)}s`
+            : `[!] 地面光学湍流 // 选中地面光链路后按 Q 启用 AO`,
           w - FUI_SAFE_MARGIN,
           bandY - 29
         );
@@ -1965,6 +2286,8 @@ export const zeroGLabGame: GameModule = {
         const b = getNode(l.b);
         if (!a || !b) continue;
         const isHovered = l.id === hoveredLinkId;
+        const isSelected = l.id === selectedLinkId;
+        const aoActive = l.id === aoLinkId && aoTimer > 0;
         const isLaser = l.mode === 'laser';
         const blocked = l.blockedByRange || (l.blockedByCloud && isLaser);
 
@@ -1987,12 +2310,12 @@ export const zeroGLabGame: GameModule = {
             // Layer 1: Low-opacity wide beam halo
             ctx.strokeStyle = isHovered
               ? 'rgba(255, 59, 48, 0.25)'
-              : aoTimer > 0
+              : aoActive || isSelected
               ? 'rgba(255, 230, 0, 0.16)'
               : l.activeFlow
               ? 'rgba(56, 189, 248, 0.18)'
               : 'rgba(56, 189, 248, 0.09)';
-            ctx.lineWidth = l.activeFlow ? (aoTimer > 0 ? 7 : 5.5) : 3.2;
+            ctx.lineWidth = l.activeFlow ? (aoActive ? 7 : 5.5) : isSelected ? 4.2 : 3.2;
             ctx.beginPath();
             ctx.moveTo(a.x, a.y);
             ctx.lineTo(b.x, b.y);
@@ -2012,8 +2335,8 @@ export const zeroGLabGame: GameModule = {
 
             // Layer 3: Dynamic lineDashOffset data pulse stream
             if (l.throughputGbps > 0.5) {
-              const pulseSpeed = l.activeFlow ? (aoTimer > 0 ? 185 : 115) : 34;
-              ctx.strokeStyle = aoTimer > 0 ? '#FFE600' : '#38BDF8';
+              const pulseSpeed = l.activeFlow ? 115 : 34;
+              ctx.strokeStyle = aoActive ? '#FFE600' : '#38BDF8';
               ctx.lineWidth = l.activeFlow ? 2.4 : 1.6;
               ctx.lineCap = 'round';
               ctx.setLineDash(DASH_LASER_PULSE);
@@ -2057,15 +2380,15 @@ export const zeroGLabGame: GameModule = {
         }
 
         // FUI Midpoint Engineering Leader (zero rounded box!)
-        if (physicsOverlay || isHovered || blocked) {
+        if (physicsOverlay || isHovered || isSelected || blocked) {
           const mx = (a.x + b.x) * 0.5;
           const my = (a.y + b.y) * 0.5;
-          const txt = isHovered
-            ? '[×] 点击断开'
+          const txt = isHovered || isSelected
+            ? `[${l.mode === 'rf' ? 'RF' : '光'}] ${l.throughputGbps.toFixed(1)} / ${l.capacityGbps.toFixed(1)} Gbps · 点击选中`
             : blocked
-            ? '[!] 云层阻断'
-            : `${l.throughputGbps.toFixed(1)} Gbps`;
-          const col = isHovered || blocked ? '#FF3B30' : aoTimer > 0 ? '#FFE600' : '#FFFFFF';
+            ? '[!] 无可用窗口/云遮'
+            : `${l.throughputGbps.toFixed(1)} / ${l.capacityGbps.toFixed(1)} Gbps`;
+          const col = blocked ? '#FF3B30' : aoActive || isSelected ? '#FFE600' : '#FFFFFF';
           const ex = mx + 11;
           const ey = my - 11;
 
@@ -2094,16 +2417,10 @@ export const zeroGLabGame: GameModule = {
             hoveredNodeId && hoveredNodeId !== originId ? getNode(hoveredNodeId) : null;
           const tx = snapTarget ? snapTarget.x : pointerX;
           const ty = snapTarget ? snapTarget.y : pointerY;
-          const occluded = evaluateSegmentOcclusion(g, origin.x, origin.y, tx, ty);
+          const occluded = isGroundLink(origin, snapTarget ?? undefined) && evaluateSegmentOcclusion(g, origin.x, origin.y, tx, ty);
           const tooFar = dist(origin.x, origin.y, tx, ty) > g.maxLinkDist;
           const invalid = tooFar || (snapTarget ? !canConnect(origin, snapTarget).ok : false);
-          const previewCol = invalid
-            ? '#FF3B30'
-            : occluded && !rfMode
-            ? '#FF3B30'
-            : rfMode
-            ? '#FFE600'
-            : '#38BDF8';
+          const previewCol = invalid ? '#FF3B30' : occluded ? '#FF3B30' : '#38BDF8';
 
           ctx.strokeStyle = previewCol;
           ctx.lineWidth = 1.5;
@@ -2126,13 +2443,9 @@ export const zeroGLabGame: GameModule = {
             const my = (origin.y + ty) * 0.5;
             const hint = invalid
               ? '[×] 无法连接'
-              : occluded && !rfMode
-              ? '[!] 穿过雷暴云 · 绕星或按 Space 开微波'
-              : rfMode
-              ? '微波穿云 · 3.4 Gbps'
-              : aoTimer > 0
-              ? 'AO 激光 · 20.0 Gbps'
-              : '晴空激光 · 10.0 Gbps';
+              : occluded
+              ? '[!] 地面光链路云衰减 · 可建链后选中切 RF'
+              : '建立光学链路 · 容量受共享瓶颈限制';
 
             ctx.strokeStyle = previewCol;
             ctx.lineWidth = 1;
@@ -2248,7 +2561,7 @@ export const zeroGLabGame: GameModule = {
           ctx.font = '700 13px "JetBrains Mono", "Noto Sans SC", monospace';
           ctx.textAlign = 'left';
           ctx.textBaseline = 'bottom';
-          ctx.fillText(`天宫主站 // 端口 ${usedPorts}/${n.maxPorts}`, lx2 + 4, ly2 - 3);
+          ctx.fillText(`天宫主站 // 端口 ${usedPorts}/${n.maxPorts} · 汇聚 ${n.maxThroughputGbps}G`, lx2 + 4, ly2 - 3);
 
           ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
           ctx.font = '600 11px "JetBrains Mono", "Noto Sans SC", monospace';
@@ -2340,7 +2653,7 @@ export const zeroGLabGame: GameModule = {
           ctx.font = '700 12px "JetBrains Mono", "Noto Sans SC", monospace';
           ctx.textAlign = flipLeft ? 'right' : 'left';
           ctx.textBaseline = 'bottom';
-          ctx.fillText(`${n.label} [${usedPorts}/${n.maxPorts}]`, ex + (flipLeft ? -3 : 3), ey - 2);
+          ctx.fillText(`${n.label} [${usedPorts}/${n.maxPorts}] · ${n.maxThroughputGbps}G`, ex + (flipLeft ? -3 : 3), ey - 2);
 
           ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
           ctx.font = '500 10.5px "JetBrains Mono", "Noto Sans SC", monospace';
@@ -2431,13 +2744,22 @@ export const zeroGLabGame: GameModule = {
           ctx.fillText(n.label, offsetX, ruleY + 5);
 
           if (d) {
-            ctx.fillStyle = urgent ? '#FF3B30' : '#38BDF8';
+            ctx.fillStyle = d.deadlineMissed ? '#FF3B30' : d.serviceClass === 'critical' ? '#FFE600' : d.serviceClass === 'urgent' ? '#FF9F43' : '#38BDF8';
             ctx.font = '600 11px "JetBrains Mono", "Noto Sans SC", monospace';
             ctx.fillText(`${d.title} ${d.doneGb.toFixed(1)}/${d.totalGb}G`, offsetX, ruleY + 23);
 
+            const serviceLabel = d.serviceClass === 'critical' ? '关键' : d.serviceClass === 'urgent' ? '应急' : '批量';
+            ctx.fillStyle = d.deadlineMissed ? '#FF3B30' : 'rgba(255,255,255,0.72)';
+            ctx.font = '600 9px "JetBrains Mono", "Noto Sans SC", monospace';
+            ctx.fillText(
+              `${serviceLabel} P${d.priority} · ${d.allocatedGbps.toFixed(1)}/${d.desiredRateGbps}G · ${d.deadlineMissed ? '逾期·缓存保留' : `${Math.ceil(d.patience)}s 截止`}`,
+              offsetX,
+              ruleY + 36
+            );
+
             const bx = offsetX - labelW * 0.5 + 8;
             const bw = labelW - 16;
-            const by = ruleY + 39;
+            const by = ruleY + 47;
             ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
             ctx.fillRect(bx, by, bw, 2.5);
             ctx.fillStyle = '#38BDF8';

@@ -379,6 +379,68 @@
   display: none;
 }
 
+/* 07 Earth Observation: keep mode choice and its trade-off beside the sensor
+   and shutter controls, rather than relying on keyboard hints alone. */
+.hud-tactile-deck--botany {
+  width: 100%;
+  max-width: 720px;
+  min-width: 0;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 6px;
+}
+
+.hud-tactile-deck--botany > .deck-ctrl-btn {
+  min-width: 0;
+  padding-inline: 6px;
+  white-space: nowrap;
+  font-size: 11.5px;
+}
+
+.botany-mode-control {
+  grid-column: 1 / -1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(150px, auto) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid rgba(255, 230, 0, 0.28);
+  background: rgba(9, 11, 14, 0.78);
+}
+
+.botany-mode-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: rgba(255, 255, 255, 0.78);
+  font: 700 11px var(--font-mono);
+  white-space: nowrap;
+}
+
+.botany-mode-buttons {
+  display: flex;
+  gap: 5px;
+}
+
+.deck-ctrl-btn.botany-mode-option {
+  flex: 1 1 0;
+  min-width: 72px;
+  min-height: 30px;
+  padding-inline: 7px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.botany-mode-status {
+  min-width: 0;
+  color: rgba(255, 255, 255, 0.62);
+  font: 11px/1.3 var(--font-mono);
+  text-align: right;
+}
+
 .deck-ctrl-btn {
   position: relative;
   display: inline-flex;
@@ -730,6 +792,29 @@
   }
 }
 
+/* 08 Star-Ground Laser Relay: let the center control deck shrink inside the
+   three-column desktop HUD instead of forcing the telemetry column off-screen. */
+@media (min-width: 981px) and (max-width: 1440px) {
+  .hud-layer--relay08 {
+    grid-template-columns: minmax(0, 276px) minmax(0, 1fr) minmax(0, 272px);
+  }
+
+  .hud-layer--relay08 > .hud-top-left,
+  .hud-layer--relay08 > .hud-top-right,
+  .hud-layer--relay08 > .hud-bottom-left,
+  .hud-layer--relay08 > .hud-bottom-center,
+  .hud-layer--relay08 .hud-telemetry-grid,
+  .hud-layer--relay08 .hud-metric-card {
+    min-width: 0;
+  }
+
+  .hud-layer--relay08 .hud-tactile-deck--relay08 {
+    width: 100%;
+    max-width: 540px;
+    box-sizing: border-box;
+  }
+}
+
 @media (max-width: 980px) {
   .hud-layer {
     grid-template-columns: 1fr 1fr;
@@ -745,5 +830,28 @@
   .briefing-steps,
   .result-grid {
     grid-template-columns: 1fr;
+  }
+
+  .hud-tactile-deck--botany {
+    max-width: 720px;
+  }
+}
+
+@media (max-width: 600px) {
+  .hud-tactile-deck--botany {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .botany-mode-control {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .botany-mode-heading {
+    justify-content: space-between;
+  }
+
+  .botany-mode-status {
+    text-align: left;
   }
 }
